@@ -2,6 +2,7 @@
  * Decisiones de aviso, sin E/S, para poder probarlas con tests.
  */
 import {
+  addDays,
   DAY_CODES,
   epochMinute,
   localTime,
@@ -37,29 +38,43 @@ export function pickThreshold(
 }
 
 /**
- * ¿Cae este instante (en hora local) dentro de los días y franjas? En una
- * franja que cruza la medianoche ("23:00-01:00" en viernes) el tramo de
- * después de las 00:00 pertenece al día en que empezó (el viernes, aunque ya
- * sea sábado).
+ * Día de servicio (YYYY-MM-DD) al que pertenece este instante según los días
+ * y franjas, o null si no cae en ninguna. En una franja que cruza la
+ * medianoche ("23:00-01:00" en viernes) el tramo de después de las 00:00
+ * pertenece al día en que empezó (el viernes, aunque ya sea sábado).
  */
+export function serviceDate(
+  schedule: Schedule,
+  instant: Date,
+  timeZone: string,
+): string | null {
+  const local = localTime(instant, timeZone);
+  const today = schedule.days.includes(local.day);
+  const yesterday = schedule.days.includes(previousDay(local.day));
+  let fromYesterday = false;
+  for (const slot of schedule.timeSlots) {
+    const from = parseMinutes(slot.from);
+    const to = parseMinutes(slot.to);
+    if (from <= to) {
+      if (today && local.minutes >= from && local.minutes <= to) {
+        return local.date;
+      }
+    } else if (today && local.minutes >= from) {
+      return local.date;
+    } else if (yesterday && local.minutes <= to) {
+      fromYesterday = true;
+    }
+  }
+  return fromYesterday ? addDays(local.date, -1) : null;
+}
+
+/** ¿Cae este instante (en hora local) dentro de los días y franjas? */
 export function inSchedule(
   schedule: Schedule,
   instant: Date,
   timeZone: string,
 ): boolean {
-  const local = localTime(instant, timeZone);
-  const today = schedule.days.includes(local.day);
-  const yesterday = schedule.days.includes(previousDay(local.day));
-  return schedule.timeSlots.some((slot) => {
-    const from = parseMinutes(slot.from);
-    const to = parseMinutes(slot.to);
-    if (from <= to) {
-      return today && local.minutes >= from && local.minutes <= to;
-    }
-    return (
-      (today && local.minutes >= from) || (yesterday && local.minutes <= to)
-    );
-  });
+  return serviceDate(schedule, instant, timeZone) !== null;
 }
 
 function previousDay(day: DayCode): DayCode {
@@ -88,7 +103,7 @@ export function isWatchWindow(
   return false;
 }
 
-/** ¿Está pausada en la fecha local `date` (YYYY-MM-DD)? */
+/** ¿Está pausada en el día `date` (YYYY-MM-DD)? */
 export function isPaused(pausedUntil: string | null, date: string): boolean {
   return pausedUntil !== null && date <= pausedUntil;
 }
@@ -110,11 +125,16 @@ export interface Candidate {
   /** Hora de llegada "HH:MM" para el mensaje. */
   arrivalLabel: string;
   route: string;
+  /**
+   * Día de servicio en que llega (ver serviceDate): el de la franja, que en
+   * las franjas que cruzan la medianoche puede ser el día anterior.
+   */
+  serviceDate: string;
 }
 
 /**
  * Autobuses de la línea de la suscripción que llegan dentro de sus días y
- * franjas (y sin pausa ese día). Incluye los que aún están algo por encima
+ * franjas (y sin pausa ese día de servicio). Incluye los que aún están algo por encima
  * del mayor umbral, para no perderles la pista si su estimación oscila.
  */
 export function planNotifications(
@@ -131,15 +151,17 @@ export function planNotifications(
       continue;
     if (arrival.minutes > horizon) continue;
     const arrivalInstant = new Date(now.getTime() + arrival.minutes * 60_000);
-    if (!inSchedule(subscription, arrivalInstant, timeZone)) continue;
+    const date = serviceDate(subscription, arrivalInstant, timeZone);
+    if (date === null) continue;
+    if (isPaused(subscription.pausedUntil ?? null, date)) continue;
     const local = localTime(arrivalInstant, timeZone);
-    if (isPaused(subscription.pausedUntil ?? null, local.date)) continue;
     candidates.push({
       threshold: pickThreshold(arrival.minutes, thresholds),
       minutes: arrival.minutes,
       arrivalEpochMin: epochMinute(now) + arrival.minutes,
       arrivalLabel: arrival.arrivalTime ?? local.hhmm,
       route: arrival.route,
+      serviceDate: date,
     });
   }
   return candidates.sort((a, b) => a.arrivalEpochMin - b.arrivalEpochMin);

@@ -1,0 +1,44 @@
+# Plantilla: deploy/install.sh sustituye @APP_DIR@, @USER@ y @NODE@ y la
+# instala en /etc/systemd/system. No la copies a mano.
+[Unit]
+Description=Bot de Telegram de autobuses de Granada
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=@USER@
+Group=@USER@
+WorkingDirectory=@APP_DIR@
+# Node lee el .env igual que con pnpm start (EnvironmentFile= no quita los
+# comentarios al final de la línea).
+ExecStart=@NODE@ --env-file=@APP_DIR@/.env @APP_DIR@/src/main.ts
+Restart=on-failure
+RestartSec=5s
+
+# Aislamiento: el bot solo puede escribir en private/ (base de datos y
+# copias). Si cambias DB_PATH o BACKUP_DIR fuera de private/, añade esas
+# carpetas aquí y en telegram-bus-bot-backup.service.
+ReadWritePaths=@APP_DIR@/private
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+# AF_NETLINK: glibc lo usa al resolver nombres (getaddrinfo).
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

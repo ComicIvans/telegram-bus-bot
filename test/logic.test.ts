@@ -8,6 +8,7 @@ import {
   matchArrivals,
   pickThreshold,
   planNotifications,
+  serviceDate,
   type Candidate,
 } from '../src/notifications/logic.ts';
 import type { Arrival } from '../src/transit/parser.ts';
@@ -210,6 +211,48 @@ describe('franjas que cruzan la medianoche', () => {
     // La madrugada del viernes es la noche del jueves: no cuenta.
     assert.equal(at('2026-12-11T00:30:00+01:00'), false);
   });
+
+  it('el día de servicio del tramo de después de las 00:00 es el anterior', () => {
+    const day = (iso: string, s = night) => serviceDate(s, new Date(iso), TZ);
+    assert.equal(day('2026-12-11T23:30:00+01:00'), '2026-12-11');
+    assert.equal(day('2026-12-12T00:30:00+01:00'), '2026-12-11');
+    assert.equal(day('2026-12-12T23:30:00+01:00'), null);
+    // Si el sábado también tiene una franja a esa hora, cuenta el sábado.
+    const both = {
+      days: ['V', 'S'] as DayCode[],
+      timeSlots: [
+        { from: '23:00', to: '01:00' },
+        { from: '00:00', to: '02:00' },
+      ],
+    };
+    assert.equal(day('2026-12-12T00:30:00+01:00', both), '2026-12-12');
+  });
+
+  it('la pausa y el día del aviso usan el día de servicio', () => {
+    // Viernes 11 a las 23:50: el autobús llega el sábado a las 00:05.
+    const now = new Date('2026-12-11T23:50:00+01:00');
+    const sub = { ...night, line: '4' };
+    const [candidate] = planNotifications(
+      sub,
+      [arrival('4', 15)],
+      now,
+      TZ,
+      THRESHOLDS,
+    );
+    assert.equal(candidate?.serviceDate, '2026-12-11');
+    // Silenciado el viernes: tampoco avisa de los autobuses de después de
+    // las 00:00 de esa franja.
+    assert.deepEqual(
+      planNotifications(
+        { ...sub, pausedUntil: '2026-12-11' },
+        [arrival('4', 15)],
+        now,
+        TZ,
+        THRESHOLDS,
+      ),
+      [],
+    );
+  });
 });
 
 describe('matchArrivals', () => {
@@ -236,6 +279,7 @@ describe('decideNotifications', () => {
     arrivalEpochMin,
     arrivalLabel: '07:40',
     route: 'RUTA',
+    serviceDate: '2026-12-07',
   });
   const bus = (id: number, arrivalEpochMin: number, threshold: number) => ({
     id,

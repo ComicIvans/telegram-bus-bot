@@ -1,7 +1,9 @@
 import { Markup } from 'telegraf';
 import type { BotContext, BotDeps } from './context.ts';
 import { describeError } from './errors.ts';
-import { formatSubscription } from '../format.ts';
+import { escapeHtml, formatSubscription } from '../format.ts';
+import { formatDays, formatTimeSlots } from '../validation.ts';
+import { SUBSCRIBE_SCENE, type SubscribeState } from './scenes.ts';
 import { addDays, formatShortDate, localTime } from '../time.ts';
 import { parsePauseDays } from '../validation.ts';
 
@@ -25,13 +27,11 @@ function renderSubscriptions(deps: BotDeps, userId: number) {
         formatSubscription(s, deps.repo.getStop(s.stopId)?.name ?? null, day),
       )
       .join('\n\n') +
-    '\n\nPara cambiar días u horas, vuelve a crear el aviso con /suscribir.';
-  const buttons = subs.map((s) =>
+    '\n\nToca ✏️ para cambiar los días o las horas de un aviso.';
+  const rows = subs.map((s) => [
+    Markup.button.callback(`✏️ Cambiar #${s.id}`, `sub:edit:${s.id}`),
     Markup.button.callback(`🗑️ Borrar #${s.id}`, `sub:del:${s.id}`),
-  );
-  const rows = [];
-  for (let i = 0; i < buttons.length; i += 2)
-    rows.push(buttons.slice(i, i + 2));
+  ]);
   return { text, keyboard: Markup.inlineKeyboard(rows) };
 }
 
@@ -58,6 +58,75 @@ export async function deleteSubscription(
   await ctx
     .editMessageText(text, { parse_mode: 'HTML', ...keyboard })
     .catch(() => ctx.reply(text, { parse_mode: 'HTML', ...keyboard }));
+}
+
+/** Abre el asistente para cambiar los días y las horas de un aviso. */
+export async function editSubscription(
+  ctx: BotContext,
+  deps: BotDeps,
+  id: number,
+) {
+  if (!ctx.from) return;
+  const sub = deps.repo.getSubscription(id);
+  if (!sub || sub.userId !== ctx.from.id) {
+    await ctx.answerCbQuery('Ese aviso ya no existe');
+    return;
+  }
+  await ctx.answerCbQuery();
+  const stopName = deps.repo.getStop(sub.stopId)?.name ?? '';
+  const stop = stopName
+    ? `${escapeHtml(sub.stopId)} · ${escapeHtml(stopName)}`
+    : escapeHtml(sub.stopId);
+  const state: SubscribeState = {
+    editing: {
+      id: sub.id,
+      summary:
+        `✏️ Vas a cambiar el aviso <b>#${sub.id}</b>: línea <b>${escapeHtml(sub.line)}</b> en la parada ${stop}.\n` +
+        `Ahora: 📅 ${formatDays(sub.days)} · 🕒 ${formatTimeSlots(sub.timeSlots)}`,
+    },
+    stopId: sub.stopId,
+    stopName,
+    line: sub.line,
+  };
+  await ctx.scene.enter(SUBSCRIBE_SCENE, state);
+}
+
+/**
+ * Botón «No avisar más hoy» de un aviso: pausa esa suscripción hasta el día
+ * de servicio del autobús (incluido) y quita el botón. En una franja que
+ * cruza la medianoche ese día puede ser ayer.
+ */
+export async function muteSubscription(
+  ctx: BotContext,
+  deps: BotDeps,
+  id: number,
+  date: string,
+) {
+  if (!ctx.from) return;
+  const removeButton = () =>
+    ctx.editMessageReplyMarkup(undefined).catch(() => undefined);
+  const day = today(deps);
+  const yesterday = addDays(day, -1);
+  if (date < yesterday) {
+    await ctx.answerCbQuery('Ese aviso es de un día que ya ha pasado');
+    await removeButton();
+    return;
+  }
+  if (!deps.repo.pauseSubscription(id, ctx.from.id, date)) {
+    await ctx.answerCbQuery('Ese aviso ya no existe');
+    await removeButton();
+    return;
+  }
+  const when =
+    date === day
+      ? 'hoy'
+      : date === yesterday
+        ? 'esta noche'
+        : `el ${formatShortDate(date)}`;
+  await ctx.answerCbQuery(
+    `🔕 No te avisaré más ${when} de esta línea en esta parada. /reanudar reactiva todos tus avisos.`,
+  );
+  await removeButton();
 }
 
 export async function pauseSubscriptions(

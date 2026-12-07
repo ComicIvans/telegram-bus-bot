@@ -164,6 +164,39 @@ describe('repo', () => {
     );
   });
 
+  it('pausa una sola suscripción sin acortar una pausa más larga', () => {
+    const { repo } = memoryRepo();
+    const { subscription } = repo.upsertSubscription({
+      ...base,
+      days: [...base.days],
+    });
+    const other = repo.upsertSubscription({
+      ...base,
+      line: 'C30',
+      days: [...base.days],
+    }).subscription;
+    // Solo la puede pausar su dueño.
+    assert.equal(
+      repo.pauseSubscription(subscription.id, 99, '2026-12-07'),
+      false,
+    );
+    assert.equal(
+      repo.pauseSubscription(subscription.id, 10, '2026-12-07'),
+      true,
+    );
+    assert.equal(
+      repo.getSubscription(subscription.id)?.pausedUntil,
+      '2026-12-07',
+    );
+    assert.equal(repo.getSubscription(other.id)?.pausedUntil, null);
+    repo.setPausedUntil(10, '2026-12-20');
+    repo.pauseSubscription(subscription.id, 10, '2026-12-08');
+    assert.equal(
+      repo.getSubscription(subscription.id)?.pausedUntil,
+      '2026-12-20',
+    );
+  });
+
   it('pausa y reanuda solo las del usuario', () => {
     const { repo } = memoryRepo();
     repo.upsertSubscription({ ...base, days: [...base.days] });
@@ -174,6 +207,26 @@ describe('repo', () => {
     assert.equal(all.find((s) => s.userId === 20)?.pausedUntil, null);
     repo.setPausedUntil(10, null);
     assert.equal(repo.listUserSubscriptions(10)[0]?.pausedUntil, null);
+  });
+
+  it('pausar todas no acorta una pausa más larga de una sola', () => {
+    const { repo } = memoryRepo();
+    const { subscription } = repo.upsertSubscription({
+      ...base,
+      days: [...base.days],
+    });
+    const other = repo.upsertSubscription({
+      ...base,
+      line: 'C30',
+      days: [...base.days],
+    }).subscription;
+    repo.pauseSubscription(subscription.id, 10, '2026-12-08');
+    assert.equal(repo.setPausedUntil(10, '2026-12-07'), 2);
+    assert.equal(
+      repo.getSubscription(subscription.id)?.pausedUntil,
+      '2026-12-08',
+    );
+    assert.equal(repo.getSubscription(other.id)?.pausedUntil, '2026-12-07');
   });
 
   it('apunta los autobuses avisados, los actualiza y los depura', () => {

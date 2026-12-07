@@ -22,6 +22,8 @@ export interface SubscribeState {
   suggestedLines?: string[];
   line?: string;
   days?: DayCode[];
+  /** Si se está cambiando un aviso existente: solo se piden días y horas. */
+  editing?: { id: number; summary: string };
 }
 
 const subscribeState = (ctx: BotContext) => ctx.wizard.state as SubscribeState;
@@ -217,6 +219,15 @@ export function createSubscribeScene(deps: BotDeps) {
     // 0. Entrada. Si viene del botón "Crear aviso", la parada ya está elegida.
     async (ctx) => {
       const state = subscribeState(ctx);
+      // Desde «✏️ Cambiar»: parada y línea ya elegidas.
+      if (state.editing && state.stopId && state.line) {
+        await ctx.reply(
+          `${state.editing.summary}\n\nPuedes salir sin cambiar nada con /cancelar.`,
+          { parse_mode: 'HTML' },
+        );
+        await askDays(ctx);
+        return ctx.wizard.selectStep(3);
+      }
       if (state.stopId) {
         if (await loadStop(ctx, deps, state.stopId)) {
           await askLine(ctx);

@@ -5,6 +5,7 @@ import type { Sender, SendResult } from './sender.ts';
 import type { Logger } from '../logger.ts';
 import { addDays, epochMinute, localTime } from '../time.ts';
 import { formatNotification } from '../format.ts';
+import { notificationKeyboard } from './keyboard.ts';
 import {
   ARRIVAL_TOLERANCE_MIN,
   decideNotifications,
@@ -168,6 +169,11 @@ async function notifySubscription(
         arrivalLabel: candidate.arrivalLabel,
         route: candidate.route,
       }),
+      {
+        // Silencia el resto del día de servicio de este autobús (en una
+        // franja que cruza la medianoche, el día en que empezó).
+        keyboard: notificationKeyboard(sub.id, candidate.serviceDate),
+      },
     );
     // Si el fallo es pasajero no se apunta, para reintentarlo en la siguiente
     // pasada. Si Telegram lo rechaza (chat bloqueado...) se da por avisado:

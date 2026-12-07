@@ -1,4 +1,5 @@
 import { TelegramError, type Telegram } from 'telegraf';
+import type { InlineKeyboardMarkup } from 'telegraf/types';
 import type { Logger } from '../logger.ts';
 
 /**
@@ -11,7 +12,11 @@ import type { Logger } from '../logger.ts';
 export type SendResult = 'sent' | 'retry' | 'rejected';
 
 export interface Sender {
-  send(chatId: number, text: string): Promise<SendResult>;
+  send(
+    chatId: number,
+    text: string,
+    options?: { keyboard?: InlineKeyboardMarkup },
+  ): Promise<SendResult>;
 }
 
 const SEND_TIMEOUT_MS = 15_000;
@@ -26,12 +31,17 @@ export function createSender(
   timeoutMs = SEND_TIMEOUT_MS,
 ): Sender {
   return {
-    async send(chatId, text) {
+    async send(chatId, text, { keyboard } = {}) {
       try {
         // Con tiempo límite: un envío colgado no debe parar las comprobaciones.
         await telegram.callApi(
           'sendMessage',
-          { chat_id: chatId, text, parse_mode: 'HTML' },
+          {
+            chat_id: chatId,
+            text,
+            parse_mode: 'HTML',
+            ...(keyboard ? { reply_markup: keyboard } : {}),
+          },
           {
             signal: AbortSignal.timeout(timeoutMs) as unknown as CallApiSignal,
           },

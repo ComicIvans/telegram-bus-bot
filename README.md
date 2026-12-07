@@ -1,5 +1,7 @@
 # 🚍 Bot Autobús Granada
 
+[![CI](https://github.com/ComicIvans/telegram-bus-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/ComicIvans/telegram-bus-bot/actions/workflows/ci.yml)
+
 Bot de Telegram para consultar cuándo pasan los próximos autobuses urbanos de Granada y recibir avisos antes de que lleguen a tu parada.
 
 **AVISO:** Este proyecto solo usa datos públicos de la web [Flota en Movimiento](https://www.transportesrober.com/flotamovimiento/paradas.htm). El autor no se responsabiliza de cambios en la web de origen ni de usos indebidos de la información.
@@ -11,7 +13,8 @@ Bot de Telegram para consultar cuándo pasan los próximos autobuses urbanos de 
 - **Líneas**: `/lineas` lista todas las líneas y `/linea 4` (o tocar `/linea_4`) muestra sus paradas en orden, con los transbordos.
 - **Paradas recientes**: `/misparadas` muestra tus últimas paradas consultadas como botones.
 - **Avisos**: `/suscribir` te guía para elegir parada, línea, días y franjas horarias. El bot te avisa 15, 10 y 5 minutos antes de que llegue cada autobús de esa línea dentro de tus franjas, una sola vez por umbral aunque la estimación oscile o el autobús se quede parado. Una franja puede cruzar la medianoche (`23:00-01:00`): la parte de después de las 00:00 cuenta como la noche del día en que empezó.
-  - `/missuscripciones`: ver y borrar avisos.
+  - Cada aviso trae un botón **🔕 No avisar más hoy**, que silencia ese aviso el resto del día.
+  - `/missuscripciones`: ver avisos, **✏️ cambiar** sus días y horas, o borrarlos.
   - `/pausar` (solo hoy) o `/pausar 3` (3 días); `/reanudar` para reactivarlos.
   - `/cancelar` sale de cualquier asistente a medias.
 - **Acceso restringido** a los usuarios de `ALLOWED_USER_IDS`. A cualquier otra persona le responde con su ID de Telegram, para que puedas añadirlo.
@@ -48,38 +51,58 @@ Bot de Telegram para consultar cuándo pasan los próximos autobuses urbanos de 
 
 ### Variables de entorno
 
-| Variable            | Obligatoria | Por defecto                                        | Descripción                                                         |
-| ------------------- | ----------- | -------------------------------------------------- | ------------------------------------------------------------------- |
-| `TG_TOKEN`          | Sí          |                                                    | Token del bot.                                                      |
-| `ALLOWED_USER_IDS`  | Recomendada |                                                    | IDs numéricos autorizados, separados por comas.                     |
-| `ALLOWED_USERNAMES` | No          |                                                    | Alternativa por nombre de usuario (se puede cambiar; menos segura). |
-| `LOG_LEVEL`         | No          | `info`                                             | `error`, `warn`, `info`, `debug` o `silent`.                        |
-| `DB_PATH`           | No          | `private/db.sqlite`                                | Ruta de la base de datos (relativa a la carpeta del proyecto).      |
-| `NOTIFY_THRESHOLDS` | No          | `15,10,5`                                          | Minutos de antelación de los avisos.                                |
-| `TRANSIT_BASE_URL`  | No          | `https://www.transportesrober.com/flotamovimiento` | Base de la web de origen.                                           |
-| `TRANSIT_STOP_URL`  | No          | `<TRANSIT_BASE_URL>/paradas.htm`                   | Formulario de consulta de paradas. Sustituye a la antigua `URL`.    |
+| Variable            | Obligatoria | Por defecto                                        | Descripción                                                                                                                   |
+| ------------------- | ----------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `TG_TOKEN`          | Sí          |                                                    | Token del bot.                                                                                                                |
+| `ALLOWED_USER_IDS`  | Recomendada |                                                    | IDs numéricos autorizados, separados por comas.                                                                               |
+| `ALLOWED_USERNAMES` | No          |                                                    | Alternativa por nombre de usuario (se puede cambiar; menos segura).                                                           |
+| `LOG_LEVEL`         | No          | `info`                                             | `error`, `warn`, `info`, `debug` o `silent`.                                                                                  |
+| `DB_PATH`           | No          | `private/db.sqlite`                                | Ruta de la base de datos (relativa a la carpeta del proyecto). Con el servicio de `deploy/`, debe estar dentro de `private/`. |
+| `BACKUP_DIR`        | No          | `private/backups`                                  | Carpeta de las copias de seguridad. Con el servicio de `deploy/`, debe estar dentro de `private/`.                            |
+| `BACKUP_KEEP`       | No          | `14`                                               | Copias diarias que se conservan.                                                                                              |
+| `NOTIFY_THRESHOLDS` | No          | `15,10,5`                                          | Minutos de antelación de los avisos.                                                                                          |
+| `TRANSIT_BASE_URL`  | No          | `https://www.transportesrober.com/flotamovimiento` | Base de la web de origen.                                                                                                     |
+| `TRANSIT_STOP_URL`  | No          | `<TRANSIT_BASE_URL>/paradas.htm`                   | Formulario de consulta de paradas. Sustituye a la antigua `URL`.                                                              |
 
 ## Despliegue
 
-El bot debe ejecutarse bajo un gestor que lo reinicie si se cae. Ejemplo con systemd (`/etc/systemd/system/telegram-bus-bot.service`):
+En el servidor, con el usuario que va a ejecutar el bot (no root):
 
-```ini
-[Unit]
-Description=Bot de autobuses de Granada
-After=network-online.target
-
-[Service]
-WorkingDirectory=/opt/telegram-bus-bot
-ExecStart=/usr/bin/node --env-file-if-exists=.env src/main.ts
-Restart=always
-RestartSec=5
-User=telegram-bus-bot
-
-[Install]
-WantedBy=multi-user.target
+```bash
+git clone https://github.com/ComicIvans/telegram-bus-bot.git
+cd telegram-bus-bot
+pnpm install --prod --frozen-lockfile
+cp .env.example .env   # y rellénalo
+sudo deploy/install.sh
 ```
 
-Al arrancar, el bot migra la base de datos si hace falta. La base de datos de la versión anterior, la que usaba Sequelize, se importa sola, y antes se guarda una copia (`db.sqlite.bak-v0`). Si había suscripciones duplicadas (misma parada y línea), se queda la última que se modificó; el registro dice cuántas se han importado.
+`deploy/install.sh` instala en systemd, a partir de las plantillas de `deploy/`:
+
+- **`telegram-bus-bot.service`**: el bot. Arranca con el sistema y se reinicia si se cae. Está aislado: solo puede escribir en `private/` y no puede ganar privilegios.
+- **`telegram-bus-bot-backup.timer`**: copia de seguridad diaria de la base de datos a las 04:30 en `private/backups/db-AAAA-MM-DD.sqlite`. Se conservan las 14 últimas (`BACKUP_KEEP`, en el `.env`). Si el servidor estaba apagado a esa hora, la hace al arrancar.
+
+También añade el usuario del bot al grupo `systemd-journal`, para leer los registros sin sudo:
+
+```bash
+journalctl -u telegram-bus-bot -f
+```
+
+### Actualizar
+
+```bash
+deploy/deploy.sh                              # en el servidor
+ssh -t server telegram-bus-bot/deploy/deploy.sh   # desde tu equipo
+```
+
+Trae la última versión de `main`, instala las dependencias y reinicia el bot (pide la contraseña de sudo). Si han cambiado los servicios de `deploy/`, los reinstala. Con `--force` reinstala los servicios y reinicia aunque no haya cambios (por ejemplo, si falló una instalación anterior).
+
+### Copias de seguridad
+
+- Hacer una a mano: `pnpm backup`. Se guarda aparte (`db-AAAA-MM-DD-HHMMSS-manual.sqlite`): no sustituye la copia diaria y no se borra sola.
+- Restaurar una: para el bot (`sudo systemctl stop telegram-bus-bot`), copia la que quieras encima de `private/db.sqlite`, borra `private/db.sqlite-wal` y `private/db.sqlite-shm` si existen, y arráncalo.
+- Las copias están en el mismo disco que la base de datos. Para tener una fuera del servidor, descárgalas de vez en cuando, por ejemplo con `scp server:telegram-bus-bot/private/backups/db-*.sqlite .`.
+
+Al arrancar, el bot migra la base de datos si hace falta, y antes guarda una copia (`db.sqlite.bak-vN`). La base de datos de la versión anterior, la que usaba Sequelize, se importa sola. Si había suscripciones duplicadas (misma parada y línea), se queda la última que se modificó; el registro dice cuántas se han importado.
 
 ## Desarrollo
 
@@ -87,7 +110,10 @@ Al arrancar, el bot migra la base de datos si hace falta. La base de datos de la
 pnpm check       # typecheck + lint + tests
 pnpm test        # solo tests (node:test)
 pnpm format      # Prettier
+pnpm backup      # copia de seguridad de la base de datos
 ```
+
+GitHub Actions ejecuta `pnpm check` en cada push y pull request, con Node 22 y 24.
 
 - `src/transit/`: cliente y parser de la web de origen. Los tests usan copias reales de sus páginas en `test/fixtures/`.
 - `src/notifications/`: decide y envía los avisos. La lógica está en funciones puras (`logic.ts`) para poder probarla.

@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        # 24 es la del servidor; 22 es la mínima que admite package.json.
+        node: ['24', '22']
+    name: Node ${{ matrix.node }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # Tipos, lint (incluye el formato del código) y tests.
+      - run: pnpm check
+        env:
+          LOG_LEVEL: silent
+
+      # Formato del resto: README, YAML, JSON.
+      - run: pnpm exec prettier --check .

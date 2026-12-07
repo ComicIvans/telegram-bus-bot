@@ -24,7 +24,10 @@ export const COMMANDS = [
   { command: 'lineas', description: 'Lista de líneas' },
   { command: 'linea', description: 'Paradas de una línea (p. ej. /linea 4)' },
   { command: 'suscribir', description: 'Crear un aviso de llegada' },
-  { command: 'missuscripciones', description: 'Ver y borrar tus avisos' },
+  {
+    command: 'missuscripciones',
+    description: 'Ver, cambiar y borrar tus avisos',
+  },
   { command: 'pausar', description: 'Pausar los avisos (hoy o N días)' },
   { command: 'reanudar', description: 'Reanudar los avisos' },
   { command: 'cancelar', description: 'Cancelar la operación en curso' },

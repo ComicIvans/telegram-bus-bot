@@ -16,7 +16,8 @@
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",
-    "check": "pnpm typecheck && pnpm lint && pnpm test"
+    "check": "pnpm typecheck && pnpm lint && pnpm test",
+    "backup": "node --env-file-if-exists=.env scripts/backup-db.ts"
   },
   "dependencies": {
     "cheerio": "^1.2.0",

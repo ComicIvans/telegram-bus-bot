@@ -274,13 +274,48 @@ export function createRepo(db: Database) {
       return Number(result.changes) > 0;
     },
 
-    /** Pausa (o reanuda, con null) todas las suscripciones del usuario. */
-    setPausedUntil(userId: number, date: string | null): number {
+    /**
+     * Pausa una suscripción del usuario hasta `date` (incluido), sin acortar
+     * una pausa más larga que ya tuviera. Devuelve false si no es suya o ya
+     * no existe.
+     */
+    pauseSubscription(id: number, userId: number, date: string): boolean {
       const result = db
         .prepare(
-          'UPDATE subscriptions SET paused_until = ? WHERE user_id = ? AND active = 1',
+          `UPDATE subscriptions
+           SET paused_until = CASE
+             WHEN paused_until IS NOT NULL AND paused_until > ? THEN paused_until
+             ELSE ?
+           END
+           WHERE id = ? AND user_id = ? AND active = 1`,
         )
-        .run(date, userId);
+        .run(date, date, id, userId);
+      return Number(result.changes) > 0;
+    },
+
+    /**
+     * Pausa hasta `date` (incluido) todas las suscripciones del usuario, sin
+     * acortar las que ya estaban pausadas hasta más tarde. Con null, las
+     * reanuda todas.
+     */
+    setPausedUntil(userId: number, date: string | null): number {
+      const result =
+        date === null
+          ? db
+              .prepare(
+                'UPDATE subscriptions SET paused_until = NULL WHERE user_id = ? AND active = 1',
+              )
+              .run(userId)
+          : db
+              .prepare(
+                `UPDATE subscriptions
+                 SET paused_until = CASE
+                   WHEN paused_until IS NOT NULL AND paused_until > ? THEN paused_until
+                   ELSE ?
+                 END
+                 WHERE user_id = ? AND active = 1`,
+              )
+              .run(date, date, userId);
       return Number(result.changes);
     },
 

@@ -1,0 +1,11 @@
+[Unit]
+Description=Copia de seguridad diaria de la base de datos del bot de autobuses
+
+[Timer]
+OnCalendar=*-*-* 04:30
+RandomizedDelaySec=15min
+# Si el servidor estaba apagado a esa hora, la copia se hace al arrancar.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -7,6 +7,8 @@ import {
 import type { TransitClient } from '../src/transit/client.ts';
 import type { Arrival, StopPage } from '../src/transit/parser.ts';
 import type { Sender, SendResult } from '../src/notifications/sender.ts';
+import type { InlineKeyboardMarkup } from 'telegraf/types';
+import { MUTE_CALLBACK } from '../src/notifications/keyboard.ts';
 import { memoryRepo, silentLogger, TZ } from './helpers.ts';
 
 /** Lunes 2026-12-07 a la hora de Madrid indicada. */
@@ -36,11 +38,17 @@ function setup() {
     searchStops: () => Promise.reject(new Error('no usado')),
     getLine: () => Promise.reject(new Error('no usado')),
   };
-  const sent: { chatId: number; text: string }[] = [];
+  const sent: {
+    chatId: number;
+    text: string;
+    keyboard?: InlineKeyboardMarkup;
+  }[] = [];
   let sendResult: SendResult = 'sent';
   const sender: Sender = {
-    send(chatId, text) {
-      if (sendResult === 'sent') sent.push({ chatId, text });
+    send(chatId, text, options) {
+      if (sendResult === 'sent') {
+        sent.push({ chatId, text, keyboard: options?.keyboard });
+      }
       return Promise.resolve(sendResult);
     },
   };
@@ -69,6 +77,7 @@ function setup() {
   return {
     repo,
     deps,
+    checker,
     run,
     sent,
     requested,
@@ -265,5 +274,38 @@ describe('createNotificationChecker: caídas de la web', () => {
     assert.equal(alerts(t).length, 0);
     await t.run('08:15');
     assert.equal(alerts(t).length, 2);
+  });
+});
+
+describe('createNotificationChecker: botón «No avisar más hoy»', () => {
+  it('cada aviso lleva el botón con su suscripción y el día del autobús', async () => {
+    const t = setup();
+    const sub = t.subscribe('1512', '4');
+    t.stop('1512', [bus('4', 10)]);
+    await t.run('07:40');
+    const data = t.sent[0]?.keyboard?.inline_keyboard[0]?.[0];
+    assert.ok(data && 'callback_data' in data);
+    const match = MUTE_CALLBACK.exec(data.callback_data);
+    assert.deepEqual(match?.slice(1), [String(sub.id), '2026', '12', '07']);
+  });
+
+  it('el aviso silenciado no vuelve a sonar ese día, y sí al siguiente', async () => {
+    const t = setup();
+    const sub = t.subscribe('1512', '4');
+    t.repo.pauseSubscription(sub.id, 10, '2026-12-07');
+    t.stop('1512', [bus('4', 10)]);
+    await t.run('07:40');
+    assert.equal(t.sent.length, 0);
+    await t.checker.run(new Date('2026-12-08T07:40:00+01:00'));
+    assert.equal(t.sent.length, 1);
+  });
+
+  it('los avisos de caída de la web no llevan botón', async () => {
+    const t = setup();
+    t.subscribe('1512', '4');
+    t.pages.set('1512', new Error('timeout'));
+    for (let i = 0; i < 5; i++) await t.run(`07:4${i}`);
+    assert.ok(t.sent.length > 0);
+    assert.ok(t.sent.every((m) => m.keyboard === undefined));
   });
 });

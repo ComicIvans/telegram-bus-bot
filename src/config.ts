@@ -3,6 +3,9 @@ import { fileURLToPath } from 'node:url';
 
 export const PROJECT_ROOT = fileURLToPath(new URL('..', import.meta.url));
 
+/** Zona horaria de los horarios de los autobuses. */
+export const TIME_ZONE = 'Europe/Madrid';
+
 export const DEFAULT_TRANSIT_BASE_URL =
   'https://www.transportesrober.com/flotamovimiento';
 
@@ -48,6 +51,11 @@ function isHttpUrl(value: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Ruta absoluta de la base de datos (DB_PATH es relativa al proyecto). */
+export function resolveDbPath(env: Env = process.env): string {
+  return path.resolve(PROJECT_ROOT, env.DB_PATH?.trim() || 'private/db.sqlite');
 }
 
 /** Lee y valida la configuración del entorno. Lanza ConfigError si falta algo. */
@@ -116,10 +124,7 @@ export function loadConfig(env: Env = process.env): Config {
     problems.push(`TRANSIT_STOP_URL no es una URL válida: "${stopUrl}".`);
   }
 
-  const dbPath = path.resolve(
-    PROJECT_ROOT,
-    env.DB_PATH?.trim() || 'private/db.sqlite',
-  );
+  const dbPath = resolveDbPath(env);
 
   if (problems.length > 0) {
     throw new ConfigError(
@@ -130,7 +135,7 @@ export function loadConfig(env: Env = process.env): Config {
 
   return {
     telegramToken,
-    timeZone: 'Europe/Madrid',
+    timeZone: TIME_ZONE,
     thresholds: [...new Set(thresholds)].sort((a, b) => a - b),
     allowedUserIds,
     allowedUsernames,

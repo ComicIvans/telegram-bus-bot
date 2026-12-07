@@ -13,10 +13,13 @@ import { handleStopQuery, showFavorites, showStop } from './stops.ts';
 import { showLine, showLineCatalog } from './lines.ts';
 import {
   deleteSubscription,
+  editSubscription,
   listSubscriptions,
+  muteSubscription,
   pauseSubscriptions,
   resumeSubscriptions,
 } from './subscriptions.ts';
+import { MUTE_CALLBACK } from '../notifications/keyboard.ts';
 import { parseStopId } from '../validation.ts';
 
 const HELP_TEXT =
@@ -98,6 +101,13 @@ export function createBot(deps: BotDeps): Telegraf<BotContext> {
   stage.action(/^sub:del:(\d+)$/, (ctx) =>
     deleteSubscription(ctx, deps, Number(ctx.match[1])),
   );
+  stage.action(/^sub:edit:(\d+)$/, (ctx) =>
+    editSubscription(ctx, deps, Number(ctx.match[1])),
+  );
+  stage.action(MUTE_CALLBACK, (ctx) => {
+    const [, id, year, month, day] = ctx.match;
+    return muteSubscription(ctx, deps, Number(id), `${year}-${month}-${day}`);
+  });
   bot.use(stage.middleware());
 
   bot.start((ctx) => ctx.reply(HELP_TEXT, { parse_mode: 'HTML' }));
