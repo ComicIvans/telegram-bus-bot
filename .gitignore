@@ -1,39 +1,28 @@
-# dependencies (bun install)
-node_modules
+# Dependencias
+node_modules/
 
-# output
-out
-/dist/*
-/!dist/
-!/dist/package.json
-*.tgz
-
-# code coverage
-coverage
-*.lcov
-
-# logs
-logs
-_.log
-report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
-
-# dotenv environment variable files
+# Datos locales y secretos
 .env
-.env.development.local
-.env.test.local
-.env.production.local
-.env.local
+.env.*
+!.env.example
+private/
+*.sqlite
+*.sqlite-*
+*.sqlite.bak-*
 
-# caches
+# Registros y caches
+*.log
+logs/
+coverage/
 .eslintcache
-.cache
+.cache/
 *.tsbuildinfo
 
-# IntelliJ based IDEs
-.idea
+# Restos de la versión con Bun
+dist/
 
-# Finder (MacOS) folder config
+# Editores y sistema
+.idea/
+.vscode/
 .DS_Store
-
-# Private folder
-private/
+Thumbs.db

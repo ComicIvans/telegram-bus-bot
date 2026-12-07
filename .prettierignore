@@ -1,6 +1,5 @@
-# Ignore artifacts:
 node_modules/
-dist/
-.env
-build
-coverage
+private/
+coverage/
+pnpm-lock.yaml
+test/fixtures/

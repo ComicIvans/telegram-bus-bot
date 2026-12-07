@@ -1,0 +1,3 @@
+* text=auto eol=lf
+# Copias literales de la web: no se tocan sus finales de línea.
+test/fixtures/** -text
