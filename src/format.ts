@@ -4,7 +4,7 @@
 import type { Arrival, LinePage, StopRef } from './transit/parser.ts';
 import { compareLines, findLine, type LineInfo } from './transit/lines.ts';
 import type { Subscription } from './db/repo.ts';
-import { formatDays, formatTimeSlots } from './validation.ts';
+import { formatSchedule } from './validation.ts';
 import { formatShortDate } from './time.ts';
 
 /** Límite de Telegram: 4096 caracteres; se deja margen. */
@@ -133,7 +133,10 @@ export function formatSubscription(
       : '';
   return (
     `<b>#${sub.id}</b> · Línea <b>${escapeHtml(sub.line)}</b> en la parada ${stop}\n` +
-    `   📅 ${formatDays(sub.days)} · 🕒 ${formatTimeSlots(sub.timeSlots)}${paused}`
+    formatSchedule(sub.schedule)
+      .map((line) => `   ${line}`)
+      .join('\n') +
+    paused
   );
 }
 

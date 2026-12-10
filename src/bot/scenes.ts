@@ -6,12 +6,18 @@ import { escapeHtml, formatStopList, formatSubscription } from '../format.ts';
 import { compareLines, findLine, LINES } from '../transit/lines.ts';
 import { localTime, type DayCode } from '../time.ts';
 import {
+  applySchedule,
+  isRemoval,
+  looksLikeSchedule,
   parseDays,
   parseLine,
+  parseSchedule,
   parseStopId,
   parseTimeSlots,
-  ValidationError,
+  scheduleDays,
+  type ScheduleEntry,
 } from '../validation.ts';
+import type { Subscription } from '../db/repo.ts';
 
 export const STOP_QUERY_SCENE = 'stop-query';
 export const SUBSCRIBE_SCENE = 'subscribe';
@@ -22,9 +28,17 @@ export interface SubscribeState {
   suggestedLines?: string[];
   line?: string;
   days?: DayCode[];
-  /** Si se está cambiando un aviso existente: solo se piden días y horas. */
-  editing?: { id: number; summary: string };
+  /**
+   * Si se está cambiando un aviso existente: solo se piden días y horas.
+   * - `replace`: el horario nuevo sustituye al de ahora.
+   * - `add`: los días indicados pasan a tener las horas nuevas (o se quitan)
+   *   y el resto se queda como estaba.
+   */
+  editing?: { id: number; summary: string; mode: 'replace' | 'add' };
 }
+
+/** Callback del botón que añade días con otras horas a un aviso. */
+export const addDaysCallback = (id: number) => `sub:add:${id}`;
 
 const subscribeState = (ctx: BotContext) => ctx.wizard.state as SubscribeState;
 
@@ -194,8 +208,18 @@ async function askLine(ctx: BotContext) {
 }
 
 async function askDays(ctx: BotContext) {
+  const adding = subscribeState(ctx).editing?.mode === 'add';
+  const text = adding
+    ? '📅 ¿Qué días quieres añadir o cambiar? Por ejemplo: S, S,D o L-V. ' +
+      'Los días que no indiques se quedan como están.\n\n' +
+      'También puedes escribirlo todo de una vez, una línea por grupo de días:\n' +
+      'S 10:00-12:00\nD quitar'
+    : '📅 ¿Qué días? Por ejemplo: L-V, S,D, L,X,V o «todos».\n\n' +
+      'Si quieres horas distintas según el día, podrás añadirlas al terminar. ' +
+      'O escríbelo todo de una vez, una línea por grupo de días:\n' +
+      'L-V 07:30-08:30, 14:00-15:00\nS 10:00-12:00';
   await ctx.reply(
-    '📅 ¿Qué días? Por ejemplo: L-V, S,D, L,X,V o «todos».',
+    text,
     Markup.keyboard([['L-V', 'Todos'], ['S,D']])
       .resize()
       .oneTime(),
@@ -204,12 +228,107 @@ async function askDays(ctx: BotContext) {
 
 async function askTimeSlots(ctx: BotContext, deps: BotDeps) {
   const thresholds = [...deps.config.thresholds].reverse().join(', ');
+  const adding = subscribeState(ctx).editing?.mode === 'add';
   await ctx.reply(
     '🕒 ¿En qué franjas horarias? Te avisaré de los autobuses que lleguen ' +
       `dentro de ellas, ${thresholds} minutos antes.\n\n` +
-      'Ejemplo: 07:30-08:30, o varias separadas por comas: 07:30-08:30, 14:00-15:00',
+      'Ejemplo: 07:30-08:30, o varias separadas por comas: 07:30-08:30, 14:00-15:00' +
+      (adding ? '\n\nPara dejar de avisar esos días, responde «quitar».' : ''),
     Markup.removeKeyboard(),
   );
+}
+
+/**
+ * Aplica los cambios de horario y guarda el aviso: crea uno nuevo o cambia el
+ * que se está editando. Devuelve false si hay que repetir la pregunta.
+ */
+async function saveSchedule(
+  ctx: BotContext,
+  deps: BotDeps,
+  entries: readonly ScheduleEntry[],
+  { keyboardShown }: { keyboardShown: boolean },
+): Promise<boolean> {
+  const state = subscribeState(ctx);
+  const { stopId, stopName, line, editing } = state;
+  if (!ctx.from || !ctx.chat || !stopId || !line) {
+    await ctx.reply(
+      'Se ha perdido el progreso. Empieza de nuevo con /suscribir.',
+      Markup.removeKeyboard(),
+    );
+    await ctx.scene.leave();
+    return true;
+  }
+
+  let current: Subscription | null = null;
+  if (editing) {
+    current = deps.repo.getSubscription(editing.id);
+    if (!current || current.userId !== ctx.from.id) {
+      await ctx.reply(
+        'Ese aviso ya no existe. Puedes crear otro con /suscribir.',
+        Markup.removeKeyboard(),
+      );
+      await ctx.scene.leave();
+      return true;
+    }
+  }
+  const base = editing?.mode === 'add' && current ? current.schedule : {};
+  const schedule = applySchedule(base, entries);
+  if (scheduleDays(schedule).length === 0) {
+    await ctx.reply(
+      'Así el aviso no tendría ningún día. Indica otros días u horas, o ' +
+        'bórralo con 🗑️ en /missuscripciones.',
+    );
+    return false;
+  }
+
+  let subscription: Subscription | null;
+  try {
+    subscription = editing
+      ? deps.repo.updateSchedule(editing.id, ctx.from.id, ctx.chat.id, schedule)
+      : deps.repo.createSubscription({
+          userId: ctx.from.id,
+          chatId: ctx.chat.id,
+          stopId,
+          line,
+          schedule,
+        });
+  } catch (error) {
+    deps.logger.error('No se pudo guardar la suscripción', { error });
+    await ctx.reply(
+      'No he podido guardar el aviso. Inténtalo de nuevo o usa /cancelar.',
+    );
+    return false;
+  }
+  if (!subscription) {
+    await ctx.reply('Ese aviso ya no existe.', Markup.removeKeyboard());
+    await ctx.scene.leave();
+    return true;
+  }
+
+  const today = localTime(new Date(), deps.config.timeZone).date;
+  const summary =
+    `✅ Aviso ${editing ? 'actualizado' : 'creado'}:\n\n` +
+    `${formatSubscription(subscription, stopName ?? null, today)}\n\n` +
+    'Puedes verlo, cambiarlo o borrarlo en /missuscripciones.';
+  const addButton = Markup.inlineKeyboard([
+    Markup.button.callback(
+      '➕ Otros días con otras horas',
+      addDaysCallback(subscription.id),
+    ),
+  ]);
+  if (keyboardShown) {
+    // Un mensaje no puede quitar el teclado de respuestas y a la vez llevar
+    // botones: se manda el botón aparte.
+    await ctx.reply(summary, {
+      parse_mode: 'HTML',
+      ...Markup.removeKeyboard(),
+    });
+    await ctx.reply('¿Quieres horas distintas otros días?', addButton);
+  } else {
+    await ctx.reply(summary, { parse_mode: 'HTML', ...addButton });
+  }
+  await ctx.scene.leave();
+  return true;
 }
 
 /** Asistente para crear (o actualizar) un aviso. */
@@ -328,13 +447,15 @@ export function createSubscribeScene(deps: BotDeps) {
           `Ojo: no tengo constancia de que la línea ${line} pare aquí. Si no pasa, no recibirás avisos.`,
         );
       }
-      if (
-        ctx.from &&
-        state.stopId &&
-        deps.repo.findActiveSubscription(ctx.from.id, state.stopId, line)
-      ) {
+      const existing =
+        ctx.from && state.stopId
+          ? deps.repo.countSubscriptions(ctx.from.id, state.stopId, line)
+          : 0;
+      if (existing > 0) {
         notes.push(
-          'Ya tenías un aviso para esta línea y parada: lo actualizaré con los nuevos días y horas.',
+          `Ya tienes ${existing === 1 ? 'un aviso' : `${existing} avisos`} para esta línea y parada. ` +
+            'Este será otro aparte; si coinciden en horario, solo te avisaré una vez de cada autobús. ' +
+            'Si prefieres cambiar el que tienes, usa /cancelar y después /missuscripciones.',
         );
       }
       if (notes.length > 0) await ctx.reply(notes.join('\n\n'));
@@ -342,10 +463,21 @@ export function createSubscribeScene(deps: BotDeps) {
       return ctx.wizard.next();
     },
 
-    // 3. Días.
+    // 3. Días (o el horario completo de una vez).
     async (ctx) => {
       const text = await readAnswer(ctx);
       if (text === null) return;
+      if (looksLikeSchedule(text)) {
+        let entries;
+        try {
+          entries = parseSchedule(text);
+        } catch (error) {
+          await ctx.reply(describeError(error));
+          return;
+        }
+        await saveSchedule(ctx, deps, entries, { keyboardShown: true });
+        return;
+      }
       try {
         subscribeState(ctx).days = parseDays(text);
       } catch (error) {
@@ -356,53 +488,31 @@ export function createSubscribeScene(deps: BotDeps) {
       return ctx.wizard.next();
     },
 
-    // 4. Franjas horarias y guardado.
+    // 4. Franjas horarias (o «quitar») y guardado.
     async (ctx) => {
       const text = await readAnswer(ctx);
       if (text === null) return;
-      let timeSlots;
-      try {
-        timeSlots = parseTimeSlots(text);
-      } catch (error) {
-        if (error instanceof ValidationError) {
-          await ctx.reply(error.message);
-          return;
-        }
-        throw error;
-      }
-
-      const { stopId, stopName, line, days } = subscribeState(ctx);
-      if (!ctx.from || !ctx.chat || !stopId || !line || !days) {
+      const { days } = subscribeState(ctx);
+      if (!days) {
         await ctx.reply(
           'Se ha perdido el progreso. Empieza de nuevo con /suscribir.',
         );
         return ctx.scene.leave();
       }
-
-      try {
-        const { subscription, created } = deps.repo.upsertSubscription({
-          userId: ctx.from.id,
-          chatId: ctx.chat.id,
-          stopId,
-          line,
-          days,
-          timeSlots,
-        });
-        const today = localTime(new Date(), deps.config.timeZone).date;
-        await ctx.reply(
-          `✅ Aviso ${created ? 'creado' : 'actualizado'}:\n\n` +
-            `${formatSubscription(subscription, stopName ?? null, today)}\n\n` +
-            'Puedes verlo o borrarlo en /missuscripciones.',
-          { parse_mode: 'HTML', ...Markup.removeKeyboard() },
-        );
-      } catch (error) {
-        deps.logger.error('No se pudo guardar la suscripción', { error });
-        await ctx.reply(
-          'No he podido guardar el aviso. Inténtalo de nuevo o usa /cancelar.',
-        );
-        return;
+      let slots;
+      if (isRemoval(text)) {
+        slots = null;
+      } else {
+        try {
+          slots = parseTimeSlots(text);
+        } catch (error) {
+          await ctx.reply(describeError(error));
+          return;
+        }
       }
-      return ctx.scene.leave();
+      await saveSchedule(ctx, deps, [{ days, slots }], {
+        keyboardShown: false,
+      });
     },
   );
   scene.use(sceneGuard(deps));

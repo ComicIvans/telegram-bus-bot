@@ -9,6 +9,7 @@ import type { Arrival, StopPage } from '../src/transit/parser.ts';
 import type { Sender, SendResult } from '../src/notifications/sender.ts';
 import type { InlineKeyboardMarkup } from 'telegraf/types';
 import { MUTE_CALLBACK } from '../src/notifications/keyboard.ts';
+import type { WeekSchedule } from '../src/validation.ts';
 import { memoryRepo, silentLogger, TZ } from './helpers.ts';
 
 /** Lunes 2026-12-07 a la hora de Madrid indicada. */
@@ -63,15 +64,23 @@ function setup() {
   };
   const checker = createNotificationChecker(deps);
   const run = (hhmm: string) => checker.run(madrid(hhmm));
-  const subscribe = (stopId: string, line: string, userId = 10) =>
-    repo.upsertSubscription({
+  const weekdays = (from = '07:30', to = '08:30'): WeekSchedule =>
+    Object.fromEntries(
+      (['L', 'M', 'X', 'J', 'V'] as const).map((d) => [d, [{ from, to }]]),
+    );
+  const subscribe = (
+    stopId: string,
+    line: string,
+    userId = 10,
+    schedule = weekdays(),
+  ) =>
+    repo.createSubscription({
       userId,
       chatId: userId,
       stopId,
       line,
-      days: ['L', 'M', 'X', 'J', 'V'],
-      timeSlots: [{ from: '07:30', to: '08:30' }],
-    }).subscription;
+      schedule,
+    });
   const stop = (id: string, arrivals: Arrival[]) =>
     pages.set(id, { kind: 'stop', name: `Parada ${id}`, arrivals });
   return {
@@ -82,6 +91,7 @@ function setup() {
     sent,
     requested,
     subscribe,
+    weekdays,
     stop,
     pages,
     sendResult: (result: SendResult) => {
@@ -307,5 +317,78 @@ describe('createNotificationChecker: botón «No avisar más hoy»', () => {
     for (let i = 0; i < 5; i++) await t.run(`07:4${i}`);
     assert.ok(t.sent.length > 0);
     assert.ok(t.sent.every((m) => m.keyboard === undefined));
+  });
+});
+
+describe('createNotificationChecker: varias suscripciones a la misma línea', () => {
+  it('si los horarios coinciden, avisa una sola vez de cada autobús', async () => {
+    const t = setup();
+    t.subscribe('1512', '4');
+    t.subscribe('1512', '4', 10, t.weekdays('07:00', '09:00'));
+    t.stop('1512', [bus('4', 14)]);
+    await t.run('07:30');
+    assert.equal(t.sent.length, 1);
+    t.stop('1512', [bus('4', 9)]);
+    await t.run('07:35');
+    assert.equal(t.sent.length, 2);
+    t.stop('1512', [bus('4', 8)]);
+    await t.run('07:36');
+    assert.equal(t.sent.length, 2);
+  });
+
+  it('no repite un autobús ya avisado al entrar en el horario de otra suscripción', async () => {
+    const t = setup();
+    // La primera cubre hasta las 07:45 y la segunda desde las 07:44: el
+    // autobús de las 07:44 lo avisa la primera y la segunda no lo repite.
+    t.subscribe('1512', '4', 10, t.weekdays('07:00', '07:45'));
+    const late = t.subscribe('1512', '4', 10, t.weekdays('07:44', '09:00'));
+    t.stop('1512', [bus('4', 14)]);
+    await t.run('07:30');
+    assert.equal(t.sent.length, 1);
+    // La estimación se retrasa: ahora llega a las 07:46, solo en la segunda.
+    t.stop('1512', [bus('4', 11)]);
+    await t.run('07:35');
+    assert.equal(t.sent.length, 1);
+    t.stop('1512', [bus('4', 9)]);
+    await t.run('07:37');
+    assert.equal(t.sent.length, 2);
+    const data = t.sent[1]?.keyboard?.inline_keyboard[0]?.[0];
+    assert.ok(data && 'callback_data' in data);
+    assert.equal(MUTE_CALLBACK.exec(data.callback_data)?.[1], String(late.id));
+  });
+
+  it('las de otros usuarios avisan por su cuenta', async () => {
+    const t = setup();
+    t.subscribe('1512', '4');
+    t.subscribe('1512', '4', 20);
+    t.stop('1512', [bus('4', 14)]);
+    await t.run('07:30');
+    assert.deepEqual(t.sent.map((m) => m.chatId).sort(), [10, 20]);
+  });
+
+  it('«No avisar más hoy» silencia todas las de esa línea en esa parada', async () => {
+    const t = setup();
+    const sub = t.subscribe('1512', '4');
+    t.subscribe('1512', '4', 10, t.weekdays('07:00', '09:00'));
+    t.repo.pauseSubscription(sub.id, 10, '2026-12-07');
+    t.stop('1512', [bus('4', 10)]);
+    await t.run('07:40');
+    assert.equal(t.sent.length, 0);
+  });
+
+  it('cada día usa sus propias franjas', async () => {
+    const t = setup();
+    t.subscribe('1512', '4', 10, {
+      L: [{ from: '07:30', to: '08:30' }],
+      M: [{ from: '17:00', to: '18:00' }],
+    });
+    t.stop('1512', [bus('4', 10)]);
+    await t.run('07:40');
+    assert.equal(t.sent.length, 1);
+    // Martes por la mañana: nada; por la tarde, sí.
+    await t.checker.run(new Date('2026-12-08T07:40:00+01:00'));
+    assert.equal(t.sent.length, 1);
+    await t.checker.run(new Date('2026-12-08T17:20:00+01:00'));
+    assert.equal(t.sent.length, 2);
   });
 });

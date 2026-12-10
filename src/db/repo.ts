@@ -1,6 +1,11 @@
 import type { Database } from './database.ts';
-import { DAY_CODES, type DayCode } from '../time.ts';
-import { normalizeLine, type TimeSlot } from '../validation.ts';
+import { DAY_CODES } from '../time.ts';
+import {
+  normalizeLine,
+  scheduleDays,
+  type TimeSlot,
+  type WeekSchedule,
+} from '../validation.ts';
 import { compareLines } from '../transit/lines.ts';
 import type { TrackedBus } from '../notifications/logic.ts';
 
@@ -10,8 +15,8 @@ export interface Subscription {
   chatId: number;
   stopId: string;
   line: string;
-  days: DayCode[];
-  timeSlots: TimeSlot[];
+  /** Franjas de cada día de la semana. */
+  schedule: WeekSchedule;
   /** Fecha YYYY-MM-DD (incluida) hasta la que está en pausa, o null. */
   pausedUntil: string | null;
 }
@@ -33,8 +38,7 @@ interface SubscriptionRow {
   chat_id: number;
   stop_id: string;
   line: string;
-  days: string;
-  time_slots: string;
+  schedule: string;
   paused_until: string | null;
 }
 
@@ -43,38 +47,58 @@ export class InvalidRowError extends Error {
   override name = 'InvalidRowError';
 }
 
-function parseJsonArray(value: string, what: string, id: number): unknown[] {
+const SLOT_TIME = /^\d{2}:\d{2}$/;
+
+function isTimeSlot(value: unknown): value is TimeSlot {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as TimeSlot).from === 'string' &&
+    typeof (value as TimeSlot).to === 'string' &&
+    SLOT_TIME.test((value as TimeSlot).from) &&
+    SLOT_TIME.test((value as TimeSlot).to)
+  );
+}
+
+/**
+ * Lee el horario guardado. Las franjas mal formadas se ignoran; si no queda
+ * ningún día con franjas, la fila se da por corrupta.
+ */
+function parseSchedule(value: string, id: number): WeekSchedule {
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(value);
-    if (Array.isArray(parsed)) return parsed;
+    parsed = JSON.parse(value);
   } catch {
-    // se informa abajo
+    parsed = null;
   }
-  throw new InvalidRowError(`La suscripción ${id} tiene ${what} no válidos.`);
+  const schedule: WeekSchedule = {};
+  if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+    const raw = parsed as Record<string, unknown>;
+    for (const day of DAY_CODES) {
+      const slots = raw[day];
+      if (!Array.isArray(slots)) continue;
+      const valid = slots
+        .filter(isTimeSlot)
+        .map((s) => ({ from: s.from, to: s.to }));
+      if (valid.length > 0) schedule[day] = valid;
+    }
+  }
+  if (scheduleDays(schedule).length === 0) {
+    throw new InvalidRowError(
+      `La suscripción ${id} no tiene un horario válido.`,
+    );
+  }
+  return schedule;
 }
 
 function toSubscription(row: SubscriptionRow): Subscription {
-  const days = parseJsonArray(row.days, 'días', row.id).filter(
-    (d): d is DayCode =>
-      typeof d === 'string' && (DAY_CODES as readonly string[]).includes(d),
-  );
-  const timeSlots = parseJsonArray(row.time_slots, 'franjas', row.id).filter(
-    (s): s is TimeSlot =>
-      typeof s === 'object' &&
-      s !== null &&
-      typeof (s as TimeSlot).from === 'string' &&
-      typeof (s as TimeSlot).to === 'string' &&
-      /^\d{2}:\d{2}$/.test((s as TimeSlot).from) &&
-      /^\d{2}:\d{2}$/.test((s as TimeSlot).to),
-  );
   return {
     id: row.id,
     userId: row.user_id,
     chatId: row.chat_id,
     stopId: row.stop_id,
     line: row.line,
-    days,
-    timeSlots,
+    schedule: parseSchedule(row.schedule, row.id),
     pausedUntil: row.paused_until,
   };
 }
@@ -109,16 +133,10 @@ export function createRepo(db: Database) {
       : null;
   }
 
-  function findActiveSubscription(
-    userId: number,
-    stopId: string,
-    line: string,
-  ): Subscription | null {
+  function getSubscription(id: number): Subscription | null {
     const row = db
-      .prepare(
-        'SELECT * FROM subscriptions WHERE user_id = ? AND stop_id = ? AND line = ? AND active = 1',
-      )
-      .get(userId, stopId, line) as SubscriptionRow | undefined;
+      .prepare('SELECT * FROM subscriptions WHERE id = ? AND active = 1')
+      .get(id) as SubscriptionRow | undefined;
     return row ? toSubscription(row) : null;
   }
 
@@ -174,67 +192,69 @@ export function createRepo(db: Database) {
 
     // --- Suscripciones -----------------------------------------------------
 
-    getSubscription(id: number): Subscription | null {
+    getSubscription,
+
+    /** Cuántos avisos activos tiene el usuario para esta parada y línea. */
+    countSubscriptions(userId: number, stopId: string, line: string): number {
       const row = db
-        .prepare('SELECT * FROM subscriptions WHERE id = ? AND active = 1')
-        .get(id) as SubscriptionRow | undefined;
-      return row ? toSubscription(row) : null;
+        .prepare(
+          'SELECT COUNT(*) AS n FROM subscriptions WHERE user_id = ? AND stop_id = ? AND line = ? AND active = 1',
+        )
+        .get(userId, stopId, line) as { n: number } | undefined;
+      return Number(row?.n ?? 0);
     },
 
-    findActiveSubscription,
-
     /**
-     * Crea la suscripción o, si ya existe una igual (usuario, parada y línea),
-     * actualiza sus días y franjas.
+     * Crea una suscripción. Puede haber varias para la misma parada y línea
+     * (por ejemplo, para pausarlas o borrarlas por separado); el comprobador
+     * no avisa dos veces del mismo autobús.
      */
-    upsertSubscription(input: {
+    createSubscription(input: {
       userId: number;
       chatId: number;
       stopId: string;
       line: string;
-      days: readonly DayCode[];
-      timeSlots: readonly TimeSlot[];
-    }): { subscription: Subscription; created: boolean } {
-      const existing = findActiveSubscription(
-        input.userId,
-        input.stopId,
-        input.line,
-      );
-      if (existing) {
-        db.prepare(
-          'UPDATE subscriptions SET days = ?, time_slots = ?, chat_id = ? WHERE id = ?',
-        ).run(
-          JSON.stringify(input.days),
-          JSON.stringify(input.timeSlots),
-          input.chatId,
-          existing.id,
-        );
-      } else {
-        db.prepare(
-          `INSERT INTO subscriptions (user_id, chat_id, stop_id, line, days, time_slots)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-        ).run(
+      schedule: WeekSchedule;
+    }): Subscription {
+      const result = db
+        .prepare(
+          `INSERT INTO subscriptions (user_id, chat_id, stop_id, line, schedule)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+        .run(
           input.userId,
           input.chatId,
           input.stopId,
           input.line,
-          JSON.stringify(input.days),
-          JSON.stringify(input.timeSlots),
+          JSON.stringify(input.schedule),
         );
-      }
-      const subscription = findActiveSubscription(
-        input.userId,
-        input.stopId,
-        input.line,
-      );
+      const subscription = getSubscription(Number(result.lastInsertRowid));
       if (!subscription) throw new Error('No se pudo guardar la suscripción.');
-      return { subscription, created: !existing };
+      return subscription;
+    },
+
+    /**
+     * Cambia el horario de una suscripción del usuario (y el chat al que
+     * avisar). Devuelve null si no es suya o ya no existe.
+     */
+    updateSchedule(
+      id: number,
+      userId: number,
+      chatId: number,
+      schedule: WeekSchedule,
+    ): Subscription | null {
+      const result = db
+        .prepare(
+          'UPDATE subscriptions SET schedule = ?, chat_id = ? WHERE id = ? AND user_id = ? AND active = 1',
+        )
+        .run(JSON.stringify(schedule), chatId, id, userId);
+      return Number(result.changes) > 0 ? getSubscription(id) : null;
     },
 
     listUserSubscriptions(userId: number): Subscription[] {
       const rows = db
         .prepare(
-          'SELECT * FROM subscriptions WHERE user_id = ? AND active = 1 ORDER BY stop_id, line',
+          'SELECT * FROM subscriptions WHERE user_id = ? AND active = 1 ORDER BY stop_id, line, id',
         )
         .all(userId) as unknown as SubscriptionRow[];
       return rows.map(toSubscription);
@@ -275,9 +295,10 @@ export function createRepo(db: Database) {
     },
 
     /**
-     * Pausa una suscripción del usuario hasta `date` (incluido), sin acortar
-     * una pausa más larga que ya tuviera. Devuelve false si no es suya o ya
-     * no existe.
+     * Pausa hasta `date` (incluido) la suscripción y las demás del usuario
+     * para la misma parada y línea, sin acortar una pausa más larga que ya
+     * tuvieran: el botón «No avisar más hoy» vale para esa línea en esa
+     * parada. Devuelve false si no es suya o no queda ninguna activa.
      */
     pauseSubscription(id: number, userId: number, date: string): boolean {
       const result = db
@@ -287,9 +308,12 @@ export function createRepo(db: Database) {
              WHEN paused_until IS NOT NULL AND paused_until > ? THEN paused_until
              ELSE ?
            END
-           WHERE id = ? AND user_id = ? AND active = 1`,
+           WHERE user_id = ? AND active = 1
+             AND (stop_id, line) = (
+               SELECT stop_id, line FROM subscriptions WHERE id = ? AND user_id = ?
+             )`,
         )
-        .run(date, date, id, userId);
+        .run(date, date, userId, id, userId);
       return Number(result.changes) > 0;
     },
 
@@ -322,20 +346,31 @@ export function createRepo(db: Database) {
     // --- Avisos enviados ---------------------------------------------------
 
     /**
-     * Autobuses de la suscripción de los que ya se avisó y que aún no han
-     * pasado (llegada estimada >= `sinceEpochMin`).
+     * Autobuses de los que ya se avisó a este usuario en este chat, de esta
+     * línea en esta parada, y que aún no han pasado (llegada estimada >=
+     * `sinceEpochMin`). Cuenta los de todas sus suscripciones, también las
+     * borradas, para no avisar dos veces del mismo autobús.
      */
     listTrackedBuses(
-      subscriptionId: number,
+      group: { userId: number; chatId: number; stopId: string; line: string },
       sinceEpochMin: number,
     ): TrackedBus[] {
       const rows = db
         .prepare(
-          `SELECT id, arrival_epoch_min, threshold FROM sent_notifications
-           WHERE subscription_id = ? AND arrival_epoch_min >= ?
-           ORDER BY arrival_epoch_min`,
+          `SELECT n.id, n.arrival_epoch_min, n.threshold
+           FROM sent_notifications n
+           JOIN subscriptions s ON s.id = n.subscription_id
+           WHERE s.user_id = ? AND s.chat_id = ? AND s.stop_id = ? AND s.line = ?
+             AND n.arrival_epoch_min >= ?
+           ORDER BY n.arrival_epoch_min`,
         )
-        .all(subscriptionId, sinceEpochMin) as unknown as {
+        .all(
+          group.userId,
+          group.chatId,
+          group.stopId,
+          group.line,
+          sinceEpochMin,
+        ) as unknown as {
         id: number;
         arrival_epoch_min: number;
         threshold: number;

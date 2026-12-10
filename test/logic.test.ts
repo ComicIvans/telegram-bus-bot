@@ -13,14 +13,15 @@ import {
 } from '../src/notifications/logic.ts';
 import type { Arrival } from '../src/transit/parser.ts';
 import type { DayCode } from '../src/time.ts';
+import type { TimeSlot, WeekSchedule } from '../src/validation.ts';
 import { TZ } from './helpers.ts';
 
 const THRESHOLDS = [5, 10, 15];
 const WEEKDAYS: DayCode[] = ['L', 'M', 'X', 'J', 'V'];
-const schedule = {
-  days: WEEKDAYS,
-  timeSlots: [{ from: '07:30', to: '08:30' }],
-};
+/** Las mismas franjas para todos esos días. */
+const week = (days: DayCode[], slots: TimeSlot[]): WeekSchedule =>
+  Object.fromEntries(days.map((d) => [d, slots]));
+const schedule = week(WEEKDAYS, [{ from: '07:30', to: '08:30' }]);
 /** Lunes 2026-12-07 a la hora de Madrid indicada (invierno, UTC+1). */
 const madrid = (hhmm: string) => new Date(`2026-12-07T${hhmm}:00+01:00`);
 
@@ -85,7 +86,7 @@ describe('isPaused', () => {
 });
 
 describe('planNotifications', () => {
-  const sub = { ...schedule, line: '4' };
+  const sub = [{ id: 1, schedule, line: '4' }];
 
   it('avisa de cada autobús de su línea que llega dentro de la franja', () => {
     const plans = planNotifications(
@@ -119,12 +120,14 @@ describe('planNotifications', () => {
   });
 
   it('aplica la pausa según el día en que llega el autobús', () => {
-    const night = {
-      days: WEEKDAYS,
-      timeSlots: [{ from: '00:00', to: '01:00' }],
-      line: '4',
-      pausedUntil: '2026-12-07',
-    };
+    const night = [
+      {
+        id: 1,
+        schedule: week(WEEKDAYS, [{ from: '00:00', to: '01:00' }]),
+        line: '4',
+        pausedUntil: '2026-12-07',
+      },
+    ];
     // Domingo 23:50: el autobús llega el lunes 00:05, aún en pausa.
     const sunday = new Date('2026-12-06T23:50:00+01:00');
     assert.equal(
@@ -196,11 +199,77 @@ describe('planNotifications', () => {
   });
 });
 
-describe('franjas que cruzan la medianoche', () => {
-  const night = {
-    days: ['V'] as DayCode[],
-    timeSlots: [{ from: '23:00', to: '01:00' }],
+describe('franjas distintas según el día', () => {
+  const perDay: WeekSchedule = {
+    L: [
+      { from: '07:30', to: '08:30' },
+      { from: '14:00', to: '15:00' },
+    ],
+    M: [{ from: '17:00', to: '18:00' }],
   };
+
+  it('cada día usa solo sus franjas', () => {
+    // Lunes 7 y martes 8 de diciembre de 2026.
+    const at = (iso: string) => inSchedule(perDay, new Date(iso), TZ);
+    assert.equal(at('2026-12-07T07:45:00+01:00'), true);
+    assert.equal(at('2026-12-07T14:30:00+01:00'), true);
+    assert.equal(at('2026-12-07T17:30:00+01:00'), false);
+    assert.equal(at('2026-12-08T07:45:00+01:00'), false);
+    assert.equal(at('2026-12-08T17:30:00+01:00'), true);
+    assert.equal(at('2026-12-09T17:30:00+01:00'), false);
+  });
+
+  it('varias suscripciones: cada autobús una sola vez, de la primera que lo cubre', () => {
+    const subs = [
+      {
+        id: 7,
+        schedule: week(['L'], [{ from: '07:00', to: '09:00' }]),
+        line: '4',
+      },
+      {
+        id: 3,
+        schedule: week(['L'], [{ from: '07:30', to: '07:40' }]),
+        line: '4',
+      },
+    ];
+    const plans = planNotifications(
+      subs,
+      [arrival('4', 9), arrival('4', 16)],
+      madrid('07:25'),
+      TZ,
+      THRESHOLDS,
+    );
+    // 07:34 cae en las dos (gana la #3); 07:41, solo en la #7.
+    assert.deepEqual(
+      plans.map((p) => [p.minutes, p.subscriptionId]),
+      [
+        [9, 3],
+        [16, 7],
+      ],
+    );
+  });
+
+  it('si una está en pausa, el autobús lo cubre otra', () => {
+    const subs = [
+      { id: 1, schedule, line: '4', pausedUntil: '2026-12-07' },
+      { id: 2, schedule, line: '4' },
+    ];
+    const plans = planNotifications(
+      subs,
+      [arrival('4', 9)],
+      madrid('07:25'),
+      TZ,
+      THRESHOLDS,
+    );
+    assert.deepEqual(
+      plans.map((p) => p.subscriptionId),
+      [2],
+    );
+  });
+});
+
+describe('franjas que cruzan la medianoche', () => {
+  const night = week(['V'], [{ from: '23:00', to: '01:00' }]);
 
   it('el tramo de después de las 00:00 cuenta para el día en que empezó', () => {
     // Viernes 11 y sábado 12 de diciembre de 2026.
@@ -218,22 +287,38 @@ describe('franjas que cruzan la medianoche', () => {
     assert.equal(day('2026-12-12T00:30:00+01:00'), '2026-12-11');
     assert.equal(day('2026-12-12T23:30:00+01:00'), null);
     // Si el sábado también tiene una franja a esa hora, cuenta el sábado.
-    const both = {
-      days: ['V', 'S'] as DayCode[],
-      timeSlots: [
-        { from: '23:00', to: '01:00' },
-        { from: '00:00', to: '02:00' },
-      ],
+    const both: WeekSchedule = {
+      V: [{ from: '23:00', to: '01:00' }],
+      S: [{ from: '00:00', to: '02:00' }],
     };
     assert.equal(day('2026-12-12T00:30:00+01:00', both), '2026-12-12');
+  });
+
+  it('después de las 00:00 sigue las franjas del día anterior, no las del nuevo', () => {
+    // Viernes 23:00-01:00 y sábado por la mañana: el sábado a las 00:30 vale
+    // por la franja del viernes; a las 01:30 ya no.
+    const mixed: WeekSchedule = {
+      V: [{ from: '23:00', to: '01:00' }],
+      S: [{ from: '10:00', to: '12:00' }],
+    };
+    const day = (iso: string) => serviceDate(mixed, new Date(iso), TZ);
+    assert.equal(day('2026-12-12T00:30:00+01:00'), '2026-12-11');
+    assert.equal(day('2026-12-12T01:30:00+01:00'), null);
+    assert.equal(day('2026-12-12T10:30:00+01:00'), '2026-12-12');
+    // Una franja normal del viernes no se alarga al sábado.
+    const evening: WeekSchedule = { V: [{ from: '20:00', to: '23:59' }] };
+    assert.equal(
+      serviceDate(evening, new Date('2026-12-12T00:30:00+01:00'), TZ),
+      null,
+    );
   });
 
   it('la pausa y el día del aviso usan el día de servicio', () => {
     // Viernes 11 a las 23:50: el autobús llega el sábado a las 00:05.
     const now = new Date('2026-12-11T23:50:00+01:00');
-    const sub = { ...night, line: '4' };
+    const sub = { id: 1, schedule: night, line: '4' };
     const [candidate] = planNotifications(
-      sub,
+      [sub],
       [arrival('4', 15)],
       now,
       TZ,
@@ -244,7 +329,7 @@ describe('franjas que cruzan la medianoche', () => {
     // las 00:00 de esa franja.
     assert.deepEqual(
       planNotifications(
-        { ...sub, pausedUntil: '2026-12-11' },
+        [{ ...sub, pausedUntil: '2026-12-11' }],
         [arrival('4', 15)],
         now,
         TZ,
@@ -279,6 +364,7 @@ describe('decideNotifications', () => {
     arrivalEpochMin,
     arrivalLabel: '07:40',
     route: 'RUTA',
+    subscriptionId: 1,
     serviceDate: '2026-12-07',
   });
   const bus = (id: number, arrivalEpochMin: number, threshold: number) => ({

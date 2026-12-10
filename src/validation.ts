@@ -195,6 +195,145 @@ export function formatTimeSlots(slots: readonly TimeSlot[]): string {
   return slots.map((s) => `${s.from}-${s.to}`).join(', ');
 }
 
+/**
+ * Horario semanal: las franjas de cada día. Los días sin franjas no aparecen.
+ * Así cada día puede tener sus propias franjas, y varios días pueden
+ * compartir las mismas.
+ */
+export type WeekSchedule = Partial<Record<DayCode, TimeSlot[]>>;
+
+/** Cambio de un horario: poner estas franjas a estos días, o quitarlos (null). */
+export interface ScheduleEntry {
+  days: DayCode[];
+  slots: TimeSlot[] | null;
+}
+
+/** Días del horario que tienen alguna franja, en orden. */
+export function scheduleDays(schedule: WeekSchedule): DayCode[] {
+  return DAY_CODES.filter((d) => (schedule[d]?.length ?? 0) > 0);
+}
+
+/**
+ * Aplica los cambios en orden sobre `base` (sin modificarlo): los días de cada
+ * cambio pasan a tener sus franjas, o dejan de avisar si son null.
+ */
+export function applySchedule(
+  base: WeekSchedule,
+  entries: readonly ScheduleEntry[],
+): WeekSchedule {
+  const result: WeekSchedule = {};
+  for (const day of scheduleDays(base)) result[day] = [...(base[day] ?? [])];
+  for (const { days, slots } of entries) {
+    for (const day of days) {
+      if (slots && slots.length > 0) result[day] = [...slots];
+      else delete result[day];
+    }
+  }
+  return result;
+}
+
+/**
+ * Agrupa los días que tienen exactamente las mismas franjas, para mostrar el
+ * horario de forma compacta: L-V 07:30-08:30 · S 10:00-12:00.
+ */
+export function groupSchedule(
+  schedule: WeekSchedule,
+): { days: DayCode[]; slots: TimeSlot[] }[] {
+  const groups = new Map<string, { days: DayCode[]; slots: TimeSlot[] }>();
+  for (const day of scheduleDays(schedule)) {
+    const slots = schedule[day] ?? [];
+    const key = formatTimeSlots(slots);
+    const group = groups.get(key);
+    if (group) group.days.push(day);
+    else groups.set(key, { days: [day], slots });
+  }
+  return [...groups.values()];
+}
+
+/** Una línea por grupo de días: "📅 L-V · 🕒 07:30-08:30". */
+export function formatSchedule(schedule: WeekSchedule): string[] {
+  return groupSchedule(schedule).map(
+    (g) => `📅 ${formatDays(g.days)} · 🕒 ${formatTimeSlots(g.slots)}`,
+  );
+}
+
+/** Respuestas que significan «estos días no»: quitar, ninguna, nada. */
+const REMOVE_WORDS = /^(quitar|quitarlos?|ninguna|ninguno|nada)$/i;
+
+/** ¿La respuesta pide quitar días en lugar de darles franjas? */
+export function isRemoval(text: string): boolean {
+  return REMOVE_WORDS.test(text.trim());
+}
+
+/**
+ * ¿Es un horario completo (días y horas en el mismo mensaje) en lugar de solo
+ * una lista de días? Los días nunca llevan cifras.
+ */
+export function looksLikeSchedule(text: string): boolean {
+  return (
+    /\d/.test(text) ||
+    /\b(quitar|quitarlos?|ninguna|ninguno|nada)\b/i.test(text)
+  );
+}
+
+/**
+ * Interpreta un horario escrito de una vez, un grupo de días por línea (o
+ * separados por punto y coma):
+ *
+ *     L-V 07:30-08:30, 14:00-15:00
+ *     S 10:00-12:00
+ *     D quitar
+ *
+ * Un trozo sin días ("L-V 07:30-08:30; 14:00-15:00") añade franjas al grupo
+ * anterior. «quitar» (o «ninguna») deja esos días sin avisos.
+ */
+export function parseSchedule(text: string): ScheduleEntry[] {
+  const chunks = text
+    .split(/[\n;]+/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+  if (chunks.length === 0) {
+    throw new ValidationError(
+      'Indica días y horas, por ejemplo: L-V 07:30-08:30',
+    );
+  }
+  const entries: ScheduleEntry[] = [];
+  for (const chunk of chunks) {
+    const removal = /^(.*?)\s+(\S+)$/.exec(chunk);
+    if (removal && isRemoval(removal[2] ?? '')) {
+      entries.push({ days: parseDays(removal[1] ?? ''), slots: null });
+      continue;
+    }
+    const digit = chunk.search(/\d/);
+    if (digit === -1) {
+      throw new ValidationError(
+        `En «${chunk}» faltan las horas. Escribe los días y después sus franjas, por ejemplo: L-V 07:30-08:30`,
+      );
+    }
+    const daysText = chunk.slice(0, digit).trim();
+    const slots = parseTimeSlots(chunk.slice(digit));
+    if (daysText === '') {
+      const previous = entries.at(-1);
+      if (!previous?.slots) {
+        throw new ValidationError(
+          `«${chunk}» no dice qué días. Empieza cada línea por los días, por ejemplo: L-V 07:30-08:30`,
+        );
+      }
+      previous.slots = mergeSlots(previous.slots, slots);
+      continue;
+    }
+    entries.push({ days: parseDays(daysText), slots });
+  }
+  return entries;
+}
+
+/** Une dos listas de franjas, sin repetidas y ordenadas por inicio. */
+function mergeSlots(a: readonly TimeSlot[], b: readonly TimeSlot[]) {
+  const all = new Map<string, TimeSlot>();
+  for (const slot of [...a, ...b]) all.set(`${slot.from}-${slot.to}`, slot);
+  return [...all.values()].sort((x, y) => x.from.localeCompare(y.from));
+}
+
 /** Días de pausa para /pausar: vacío -> 1 (solo hoy). */
 export function parsePauseDays(text: string): number {
   const raw = text.trim();

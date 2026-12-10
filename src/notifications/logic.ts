@@ -9,13 +9,8 @@ import {
   parseMinutes,
   type DayCode,
 } from '../time.ts';
-import type { TimeSlot } from '../validation.ts';
+import type { WeekSchedule } from '../validation.ts';
 import type { Arrival } from '../transit/parser.ts';
-
-export interface Schedule {
-  days: readonly DayCode[];
-  timeSlots: readonly TimeSlot[];
-}
 
 /** Margen para reconocer el mismo autobús aunque su estimación oscile. */
 export const ARRIVAL_TOLERANCE_MIN = 3;
@@ -38,39 +33,38 @@ export function pickThreshold(
 }
 
 /**
- * Día de servicio (YYYY-MM-DD) al que pertenece este instante según los días
- * y franjas, o null si no cae en ninguna. En una franja que cruza la
- * medianoche ("23:00-01:00" en viernes) el tramo de después de las 00:00
- * pertenece al día en que empezó (el viernes, aunque ya sea sábado).
+ * Día de servicio (YYYY-MM-DD) al que pertenece este instante según el
+ * horario, o null si no cae en ninguna franja. En una franja que cruza la
+ * medianoche ("23:00-01:00" el viernes) el tramo de después de las 00:00
+ * pertenece al día en que empezó (el viernes, aunque ya sea sábado), y se
+ * rige por las franjas del viernes, no por las del sábado.
  */
 export function serviceDate(
-  schedule: Schedule,
+  schedule: WeekSchedule,
   instant: Date,
   timeZone: string,
 ): string | null {
   const local = localTime(instant, timeZone);
-  const today = schedule.days.includes(local.day);
-  const yesterday = schedule.days.includes(previousDay(local.day));
-  let fromYesterday = false;
-  for (const slot of schedule.timeSlots) {
+  for (const slot of schedule[local.day] ?? []) {
     const from = parseMinutes(slot.from);
     const to = parseMinutes(slot.to);
-    if (from <= to) {
-      if (today && local.minutes >= from && local.minutes <= to) {
-        return local.date;
-      }
-    } else if (today && local.minutes >= from) {
-      return local.date;
-    } else if (yesterday && local.minutes <= to) {
-      fromYesterday = true;
-    }
+    const inside =
+      from <= to
+        ? local.minutes >= from && local.minutes <= to
+        : local.minutes >= from;
+    if (inside) return local.date;
   }
-  return fromYesterday ? addDays(local.date, -1) : null;
+  for (const slot of schedule[previousDay(local.day)] ?? []) {
+    const from = parseMinutes(slot.from);
+    const to = parseMinutes(slot.to);
+    if (from > to && local.minutes <= to) return addDays(local.date, -1);
+  }
+  return null;
 }
 
 /** ¿Cae este instante (en hora local) dentro de los días y franjas? */
 export function inSchedule(
-  schedule: Schedule,
+  schedule: WeekSchedule,
   instant: Date,
   timeZone: string,
 ): boolean {
@@ -88,7 +82,7 @@ function previousDay(day: DayCode): DayCode {
  * aviso de 15 minutos llega también para el primer autobús de la franja.
  */
 export function isWatchWindow(
-  schedule: Schedule,
+  schedule: WeekSchedule,
   now: Date,
   timeZone: string,
   lookaheadMin: number,
@@ -125,6 +119,8 @@ export interface Candidate {
   /** Hora de llegada "HH:MM" para el mensaje. */
   arrivalLabel: string;
   route: string;
+  /** Suscripción en cuyo horario cae: a ella se apunta el aviso. */
+  subscriptionId: number;
   /**
    * Día de servicio en que llega (ver serviceDate): el de la franja, que en
    * las franjas que cruzan la medianoche puede ser el día anterior.
@@ -132,37 +128,53 @@ export interface Candidate {
   serviceDate: string;
 }
 
+/** Lo que hace falta de una suscripción para planificar sus avisos. */
+export interface PlanSubscription {
+  id: number;
+  line: string;
+  schedule: WeekSchedule;
+  pausedUntil?: string | null;
+}
+
 /**
- * Autobuses de la línea de la suscripción que llegan dentro de sus días y
- * franjas (y sin pausa ese día de servicio). Incluye los que aún están algo por encima
- * del mayor umbral, para no perderles la pista si su estimación oscila.
+ * Autobuses de la línea que llegan dentro del horario de alguna de las
+ * suscripciones (y sin pausa ese día de servicio). Todas deben ser de la misma
+ * línea, parada y destinatario: cada autobús aparece una sola vez, asignado a
+ * la primera suscripción (por id) en cuyo horario cae. Incluye los que aún
+ * están algo por encima del mayor umbral, para no perderles la pista si su
+ * estimación oscila.
  */
 export function planNotifications(
-  subscription: Schedule & { line: string; pausedUntil?: string | null },
+  subscriptions: readonly PlanSubscription[],
   arrivals: readonly Arrival[],
   now: Date,
   timeZone: string,
   thresholds: readonly number[],
 ): Candidate[] {
+  const subs = [...subscriptions].sort((a, b) => a.id - b.id);
+  const line = subs[0]?.line;
   const horizon = Math.max(...thresholds) + ARRIVAL_TOLERANCE_MIN;
   const candidates: Candidate[] = [];
   for (const arrival of arrivals) {
-    if (arrival.line !== subscription.line || arrival.minutes === null)
-      continue;
+    if (arrival.line !== line || arrival.minutes === null) continue;
     if (arrival.minutes > horizon) continue;
     const arrivalInstant = new Date(now.getTime() + arrival.minutes * 60_000);
-    const date = serviceDate(subscription, arrivalInstant, timeZone);
-    if (date === null) continue;
-    if (isPaused(subscription.pausedUntil ?? null, date)) continue;
-    const local = localTime(arrivalInstant, timeZone);
-    candidates.push({
-      threshold: pickThreshold(arrival.minutes, thresholds),
-      minutes: arrival.minutes,
-      arrivalEpochMin: epochMinute(now) + arrival.minutes,
-      arrivalLabel: arrival.arrivalTime ?? local.hhmm,
-      route: arrival.route,
-      serviceDate: date,
-    });
+    for (const sub of subs) {
+      const date = serviceDate(sub.schedule, arrivalInstant, timeZone);
+      if (date === null) continue;
+      if (isPaused(sub.pausedUntil ?? null, date)) continue;
+      const local = localTime(arrivalInstant, timeZone);
+      candidates.push({
+        threshold: pickThreshold(arrival.minutes, thresholds),
+        minutes: arrival.minutes,
+        arrivalEpochMin: epochMinute(now) + arrival.minutes,
+        arrivalLabel: arrival.arrivalTime ?? local.hhmm,
+        route: arrival.route,
+        subscriptionId: sub.id,
+        serviceDate: date,
+      });
+      break;
+    }
   }
   return candidates.sort((a, b) => a.arrivalEpochMin - b.arrivalEpochMin);
 }

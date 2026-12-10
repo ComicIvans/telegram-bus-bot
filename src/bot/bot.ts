@@ -102,7 +102,10 @@ export function createBot(deps: BotDeps): Telegraf<BotContext> {
     deleteSubscription(ctx, deps, Number(ctx.match[1])),
   );
   stage.action(/^sub:edit:(\d+)$/, (ctx) =>
-    editSubscription(ctx, deps, Number(ctx.match[1])),
+    editSubscription(ctx, deps, Number(ctx.match[1]), 'replace'),
+  );
+  stage.action(/^sub:add:(\d+)$/, (ctx) =>
+    editSubscription(ctx, deps, Number(ctx.match[1]), 'add'),
   );
   stage.action(MUTE_CALLBACK, (ctx) => {
     const [, id, year, month, day] = ctx.match;

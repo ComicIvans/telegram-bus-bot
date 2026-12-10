@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { DAY_CODES } from '../time.ts';
 
 export type Database = DatabaseSync;
 
@@ -142,7 +143,85 @@ const MIGRATIONS: ReadonlyArray<(db: Database, notes: string[]) => void> = [
       CREATE INDEX sent_notifications_date ON sent_notifications (date);
     `);
   },
+
+  // 3. Franjas por día y varias suscripciones por parada y línea. Los días y
+  //    las franjas (que valían para todos esos días) pasan a un único horario
+  //    semanal: {"L": [{"from": "07:30", "to": "08:30"}], ...}.
+  (db, notes) => {
+    db.exec(`
+      DROP INDEX IF EXISTS subscriptions_unique_active;
+      ALTER TABLE subscriptions ADD COLUMN schedule TEXT NOT NULL DEFAULT '{}';
+    `);
+    const rows = db
+      .prepare('SELECT id, days, time_slots, active FROM subscriptions')
+      .all() as unknown as {
+      id: number;
+      days: string;
+      time_slots: string;
+      active: number;
+    }[];
+    const save = db.prepare(
+      'UPDATE subscriptions SET schedule = ? WHERE id = ?',
+    );
+    const deactivate = db.prepare(
+      'UPDATE subscriptions SET active = 0 WHERE id = ?',
+    );
+    const broken: number[] = [];
+    for (const row of rows) {
+      const schedule = legacySchedule(row.days, row.time_slots);
+      if (schedule) {
+        save.run(JSON.stringify(schedule), row.id);
+      } else if (row.active) {
+        // Sin días o sin franjas válidos nunca avisaba: se da de baja.
+        deactivate.run(row.id);
+        broken.push(row.id);
+      }
+    }
+    db.exec(`
+      ALTER TABLE subscriptions DROP COLUMN days;
+      ALTER TABLE subscriptions DROP COLUMN time_slots;
+    `);
+    if (broken.length > 0) {
+      notes.push(
+        `Suscripciones dadas de baja por no tener días o franjas válidos: ${broken.join(', ')}`,
+      );
+    }
+  },
 ];
+
+const SLOT_TIME = /^\d{2}:\d{2}$/;
+
+/**
+ * Horario semanal a partir de los días y franjas de antes de la migración 3,
+ * o null si no hay ningún día o ninguna franja que sirva.
+ */
+function legacySchedule(
+  daysJson: string,
+  slotsJson: string,
+): Record<string, { from: string; to: string }[]> | null {
+  let parsed: [unknown, unknown];
+  try {
+    parsed = [JSON.parse(daysJson), JSON.parse(slotsJson)];
+  } catch {
+    return null;
+  }
+  const [days, slots] = parsed;
+  if (!Array.isArray(days) || !Array.isArray(slots)) return null;
+  const validSlots = slots
+    .filter(
+      (s): s is { from: string; to: string } =>
+        typeof s === 'object' &&
+        s !== null &&
+        typeof (s as { from?: unknown }).from === 'string' &&
+        typeof (s as { to?: unknown }).to === 'string' &&
+        SLOT_TIME.test((s as { from: string }).from) &&
+        SLOT_TIME.test((s as { to: string }).to),
+    )
+    .map((s) => ({ from: s.from, to: s.to }));
+  const validDays = DAY_CODES.filter((d) => days.includes(d));
+  if (validSlots.length === 0 || validDays.length === 0) return null;
+  return Object.fromEntries(validDays.map((d) => [d, validSlots]));
+}
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
 

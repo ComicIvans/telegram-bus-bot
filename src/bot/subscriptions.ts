@@ -2,8 +2,12 @@ import { Markup } from 'telegraf';
 import type { BotContext, BotDeps } from './context.ts';
 import { describeError } from './errors.ts';
 import { escapeHtml, formatSubscription } from '../format.ts';
-import { formatDays, formatTimeSlots } from '../validation.ts';
-import { SUBSCRIBE_SCENE, type SubscribeState } from './scenes.ts';
+import { formatSchedule } from '../validation.ts';
+import {
+  addDaysCallback,
+  SUBSCRIBE_SCENE,
+  type SubscribeState,
+} from './scenes.ts';
 import { addDays, formatShortDate, localTime } from '../time.ts';
 import { parsePauseDays } from '../validation.ts';
 
@@ -27,10 +31,12 @@ function renderSubscriptions(deps: BotDeps, userId: number) {
         formatSubscription(s, deps.repo.getStop(s.stopId)?.name ?? null, day),
       )
       .join('\n\n') +
-    '\n\nToca ✏️ para cambiar los días o las horas de un aviso.';
+    '\n\n✏️ cambia los días y las horas de un aviso, ➕ le añade días con ' +
+    'otras horas (o cambia solo algunos) y 🗑️ lo borra.';
   const rows = subs.map((s) => [
-    Markup.button.callback(`✏️ Cambiar #${s.id}`, `sub:edit:${s.id}`),
-    Markup.button.callback(`🗑️ Borrar #${s.id}`, `sub:del:${s.id}`),
+    Markup.button.callback(`✏️ #${s.id}`, `sub:edit:${s.id}`),
+    Markup.button.callback(`➕ #${s.id}`, addDaysCallback(s.id)),
+    Markup.button.callback(`🗑️ #${s.id}`, `sub:del:${s.id}`),
   ]);
   return { text, keyboard: Markup.inlineKeyboard(rows) };
 }
@@ -60,11 +66,15 @@ export async function deleteSubscription(
     .catch(() => ctx.reply(text, { parse_mode: 'HTML', ...keyboard }));
 }
 
-/** Abre el asistente para cambiar los días y las horas de un aviso. */
+/**
+ * Abre el asistente para cambiar los días y las horas de un aviso: todo el
+ * horario (`replace`) o solo los días que se indiquen (`add`).
+ */
 export async function editSubscription(
   ctx: BotContext,
   deps: BotDeps,
   id: number,
+  mode: 'replace' | 'add',
 ) {
   if (!ctx.from) return;
   const sub = deps.repo.getSubscription(id);
@@ -77,12 +87,21 @@ export async function editSubscription(
   const stop = stopName
     ? `${escapeHtml(sub.stopId)} · ${escapeHtml(stopName)}`
     : escapeHtml(sub.stopId);
+  const now = formatSchedule(sub.schedule).join('\n');
+  const what =
+    mode === 'add'
+      ? `➕ Vas a añadir o cambiar días del aviso <b>#${sub.id}</b>`
+      : `✏️ Vas a cambiar los días y las horas del aviso <b>#${sub.id}</b>`;
   const state: SubscribeState = {
     editing: {
       id: sub.id,
+      mode,
       summary:
-        `✏️ Vas a cambiar el aviso <b>#${sub.id}</b>: línea <b>${escapeHtml(sub.line)}</b> en la parada ${stop}.\n` +
-        `Ahora: 📅 ${formatDays(sub.days)} · 🕒 ${formatTimeSlots(sub.timeSlots)}`,
+        `${what}: línea <b>${escapeHtml(sub.line)}</b> en la parada ${stop}.\n\n` +
+        `Ahora:\n${now}` +
+        (mode === 'replace'
+          ? '\n\nLo que indiques sustituirá a todo lo de ahora.'
+          : ''),
     },
     stopId: sub.stopId,
     stopName,

@@ -12,6 +12,25 @@ CREATE TABLE \`Subscriptions\` (\`id\` INTEGER PRIMARY KEY AUTOINCREMENT, \`user
 CREATE TABLE \`DailyNotifications\` (\`id\` INTEGER PRIMARY KEY AUTOINCREMENT, \`subscriptionId\` INTEGER NOT NULL, \`date\` VARCHAR(255) NOT NULL, \`threshold\` INTEGER NOT NULL, \`createdAt\` DATETIME NOT NULL, \`updatedAt\` DATETIME NOT NULL);
 `;
 
+/** Tabla de suscripciones de las versiones 1 y 2 del esquema. */
+const V2_SUBSCRIPTIONS = `
+  CREATE TABLE subscriptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    chat_id INTEGER NOT NULL,
+    stop_id TEXT NOT NULL CHECK (stop_id <> ''),
+    line TEXT NOT NULL CHECK (line <> ''),
+    days TEXT NOT NULL,
+    time_slots TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    paused_until TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE UNIQUE INDEX subscriptions_unique_active
+    ON subscriptions (user_id, stop_id, line) WHERE active = 1;
+  CREATE INDEX subscriptions_user ON subscriptions (user_id, active);
+`;
+
 describe('migraciones', () => {
   it('crea el esquema en una base de datos vacía', () => {
     const db = new DatabaseSync(':memory:');
@@ -27,9 +46,11 @@ describe('migraciones', () => {
   it('rehace el historial de avisos de una base de datos de la versión 1', () => {
     const db = new DatabaseSync(':memory:');
     migrate(db);
-    // Tabla tal y como la creaba la versión 1 del esquema.
+    // Tablas tal y como las creaba la versión 1 del esquema.
     db.exec(`
       DROP TABLE sent_notifications;
+      DROP TABLE subscriptions;
+      ${V2_SUBSCRIPTIONS}
       CREATE TABLE sent_notifications (
         subscription_id INTEGER NOT NULL,
         threshold INTEGER NOT NULL,
@@ -43,17 +64,67 @@ describe('migraciones', () => {
     `);
     assert.equal(migrate(db), 1);
     const repo = createRepo(db);
-    const { subscription } = repo.upsertSubscription({
+    const subscription = repo.createSubscription({
       userId: 1,
       chatId: 1,
       stopId: '1512',
       line: '4',
-      days: ['L'],
-      timeSlots: [{ from: '07:30', to: '08:30' }],
+      schedule: { L: [{ from: '07:30', to: '08:30' }] },
     });
-    assert.deepEqual(repo.listTrackedBuses(subscription.id, 0), []);
+    assert.deepEqual(repo.listTrackedBuses(subscription, 0), []);
     repo.trackBus(subscription.id, 1000, 15, '2026-12-07');
-    assert.equal(repo.listTrackedBuses(subscription.id, 0).length, 1);
+    assert.equal(repo.listTrackedBuses(subscription, 0).length, 1);
+  });
+
+  it('pasa los días y franjas de la versión 2 a un horario por día', () => {
+    const db = new DatabaseSync(':memory:');
+    // Esquema de la versión 2: subscriptions con días y franjas comunes.
+    db.exec(`
+      ${V2_SUBSCRIPTIONS}
+      CREATE TABLE sent_notifications (
+        id INTEGER PRIMARY KEY,
+        subscription_id INTEGER NOT NULL
+          REFERENCES subscriptions (id) ON DELETE CASCADE,
+        arrival_epoch_min INTEGER NOT NULL,
+        threshold INTEGER NOT NULL,
+        date TEXT NOT NULL
+      );
+      CREATE TABLE stops (id TEXT PRIMARY KEY, name TEXT NOT NULL, lines TEXT NOT NULL DEFAULT '[]', updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+      CREATE TABLE user_stops (user_id INTEGER NOT NULL, stop_id TEXT NOT NULL, last_queried_at TEXT NOT NULL, query_count INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (user_id, stop_id));
+      CREATE TABLE app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO subscriptions (user_id, chat_id, stop_id, line, days, time_slots, paused_until)
+        VALUES (1, 1, '1512', '4', '["L","X"]', '[{"from":"07:30","to":"08:30"},{"from":"14:00","to":"15:00"}]', '2026-12-07');
+      INSERT INTO subscriptions (user_id, chat_id, stop_id, line, days, time_slots)
+        VALUES (1, 1, '1512', 'C30', 'no-json', '[]');
+      INSERT INTO sent_notifications (subscription_id, arrival_epoch_min, threshold, date)
+        VALUES (1, 1000, 15, '2026-12-07');
+      PRAGMA user_version = 2;
+    `);
+    const notes: string[] = [];
+    assert.equal(migrate(db, notes), 2);
+    const repo = createRepo(db);
+    const { subscriptions, invalid } = repo.listActiveSubscriptions();
+    assert.equal(invalid.length, 0);
+    assert.equal(subscriptions.length, 1);
+    const slots = [
+      { from: '07:30', to: '08:30' },
+      { from: '14:00', to: '15:00' },
+    ];
+    assert.deepEqual(subscriptions[0]?.schedule, { L: slots, X: slots });
+    assert.equal(subscriptions[0]?.pausedUntil, '2026-12-07');
+    // La rota se da de baja y se cuenta en las notas.
+    assert.match(notes.join(' '), /dadas de baja.*: 2/);
+    // El historial de avisos se conserva.
+    assert.equal(repo.listTrackedBuses(subscriptions[0], 0).length, 1);
+    // Ya se pueden crear varias para la misma parada y línea.
+    repo.createSubscription({
+      userId: 1,
+      chatId: 1,
+      stopId: '1512',
+      line: '4',
+      schedule: { S: slots },
+    });
+    assert.equal(repo.countSubscriptions(1, '1512', '4'), 2);
   });
 
   it('importa los datos de la versión con Sequelize y descarta los rotos', () => {
@@ -107,7 +178,8 @@ describe('migraciones', () => {
     assert.equal(subs.length, 1);
     assert.equal(subs[0]?.stopId, '1512');
     assert.equal(subs[0]?.line, 'C30');
-    assert.deepEqual(subs[0]?.days, ['S', 'D']);
+    const slots = [{ from: '10:00', to: '12:00' }];
+    assert.deepEqual(subs[0]?.schedule, { S: slots, D: slots });
     assert.deepEqual(repo.getStop('1512'), {
       id: '1512',
       name: 'Gran Vía 4 - Catedral',
@@ -129,52 +201,56 @@ describe('repo', () => {
     chatId: 10,
     stopId: '1512',
     line: '4',
-    days: ['L', 'M'] as const,
-    timeSlots: [{ from: '07:30', to: '08:30' }],
+    schedule: {
+      L: [{ from: '07:30', to: '08:30' }],
+      M: [{ from: '07:30', to: '08:30' }],
+    },
   };
 
-  it('crea una suscripción y, si se repite, la actualiza en vez de duplicarla', () => {
+  it('permite varias suscripciones para la misma parada y línea', () => {
     const { repo } = memoryRepo();
-    const first = repo.upsertSubscription({ ...base, days: [...base.days] });
-    assert.equal(first.created, true);
-    const second = repo.upsertSubscription({
+    const first = repo.createSubscription(base);
+    const second = repo.createSubscription({
       ...base,
-      days: ['S'],
-      timeSlots: [{ from: '10:00', to: '11:00' }],
+      schedule: { S: [{ from: '10:00', to: '11:00' }] },
     });
-    assert.equal(second.created, false);
-    assert.equal(second.subscription.id, first.subscription.id);
-    assert.deepEqual(second.subscription.days, ['S']);
-    assert.equal(repo.listUserSubscriptions(10).length, 1);
+    assert.notEqual(first.id, second.id);
+    assert.equal(repo.countSubscriptions(10, '1512', '4'), 2);
+    assert.equal(repo.countSubscriptions(10, '1512', 'C30'), 0);
+    assert.deepEqual(
+      repo.listUserSubscriptions(10).map((s) => s.id),
+      [first.id, second.id],
+    );
+  });
+
+  it('cambia el horario de una sola suscripción, y solo si es del usuario', () => {
+    const { repo } = memoryRepo();
+    const first = repo.createSubscription(base);
+    const second = repo.createSubscription(base);
+    const weekend = { S: [{ from: '10:00', to: '11:00' }] };
+    assert.equal(repo.updateSchedule(second.id, 99, 99, weekend), null);
+    const updated = repo.updateSchedule(second.id, 10, 11, weekend);
+    assert.deepEqual(updated?.schedule, weekend);
+    assert.equal(updated?.chatId, 11);
+    assert.deepEqual(repo.getSubscription(first.id)?.schedule, base.schedule);
+    repo.deactivateSubscription(second.id, 10);
+    assert.equal(repo.updateSchedule(second.id, 10, 10, weekend), null);
   });
 
   it('solo el dueño puede borrar una suscripción', () => {
     const { repo } = memoryRepo();
-    const { subscription } = repo.upsertSubscription({
-      ...base,
-      days: [...base.days],
-    });
+    const subscription = repo.createSubscription(base);
     assert.equal(repo.deactivateSubscription(subscription.id, 99), false);
     assert.equal(repo.deactivateSubscription(subscription.id, 10), true);
     assert.equal(repo.listUserSubscriptions(10).length, 0);
-    // Después se puede volver a crear la misma.
-    assert.equal(
-      repo.upsertSubscription({ ...base, days: [...base.days] }).created,
-      true,
-    );
   });
 
-  it('pausa una sola suscripción sin acortar una pausa más larga', () => {
+  it('pausa la suscripción y las demás de esa línea y parada, sin acortar una pausa más larga', () => {
     const { repo } = memoryRepo();
-    const { subscription } = repo.upsertSubscription({
-      ...base,
-      days: [...base.days],
-    });
-    const other = repo.upsertSubscription({
-      ...base,
-      line: 'C30',
-      days: [...base.days],
-    }).subscription;
+    const subscription = repo.createSubscription(base);
+    const sibling = repo.createSubscription(base);
+    const other = repo.createSubscription({ ...base, line: 'C30' });
+    const stranger = repo.createSubscription({ ...base, userId: 20 });
     // Solo la puede pausar su dueño.
     assert.equal(
       repo.pauseSubscription(subscription.id, 99, '2026-12-07'),
@@ -188,19 +264,29 @@ describe('repo', () => {
       repo.getSubscription(subscription.id)?.pausedUntil,
       '2026-12-07',
     );
+    assert.equal(repo.getSubscription(sibling.id)?.pausedUntil, '2026-12-07');
     assert.equal(repo.getSubscription(other.id)?.pausedUntil, null);
+    assert.equal(repo.getSubscription(stranger.id)?.pausedUntil, null);
     repo.setPausedUntil(10, '2026-12-20');
     repo.pauseSubscription(subscription.id, 10, '2026-12-08');
     assert.equal(
       repo.getSubscription(subscription.id)?.pausedUntil,
       '2026-12-20',
     );
+    // Aunque la del botón ya esté borrada, se pausan sus hermanas.
+    repo.setPausedUntil(10, null);
+    repo.deactivateSubscription(subscription.id, 10);
+    assert.equal(
+      repo.pauseSubscription(subscription.id, 10, '2026-12-09'),
+      true,
+    );
+    assert.equal(repo.getSubscription(sibling.id)?.pausedUntil, '2026-12-09');
   });
 
   it('pausa y reanuda solo las del usuario', () => {
     const { repo } = memoryRepo();
-    repo.upsertSubscription({ ...base, days: [...base.days] });
-    repo.upsertSubscription({ ...base, userId: 20, days: [...base.days] });
+    repo.createSubscription(base);
+    repo.createSubscription({ ...base, userId: 20 });
     assert.equal(repo.setPausedUntil(10, '2026-12-09'), 1);
     const all = repo.listActiveSubscriptions().subscriptions;
     assert.equal(all.find((s) => s.userId === 10)?.pausedUntil, '2026-12-09');
@@ -211,15 +297,8 @@ describe('repo', () => {
 
   it('pausar todas no acorta una pausa más larga de una sola', () => {
     const { repo } = memoryRepo();
-    const { subscription } = repo.upsertSubscription({
-      ...base,
-      days: [...base.days],
-    });
-    const other = repo.upsertSubscription({
-      ...base,
-      line: 'C30',
-      days: [...base.days],
-    }).subscription;
+    const subscription = repo.createSubscription(base);
+    const other = repo.createSubscription({ ...base, line: 'C30' });
     repo.pauseSubscription(subscription.id, 10, '2026-12-08');
     assert.equal(repo.setPausedUntil(10, '2026-12-07'), 2);
     assert.equal(
@@ -231,34 +310,48 @@ describe('repo', () => {
 
   it('apunta los autobuses avisados, los actualiza y los depura', () => {
     const { repo } = memoryRepo();
-    const { subscription } = repo.upsertSubscription({
-      ...base,
-      days: [...base.days],
-    });
+    const subscription = repo.createSubscription(base);
     repo.trackBus(subscription.id, 1000, 15, '2026-12-07');
     repo.trackBus(subscription.id, 990, 5, '2026-12-07');
-    const [bus] = repo.listTrackedBuses(subscription.id, 995);
+    const [bus] = repo.listTrackedBuses(subscription, 995);
     assert.deepEqual(
-      repo.listTrackedBuses(subscription.id, 995).map((b) => b.arrivalEpochMin),
+      repo.listTrackedBuses(subscription, 995).map((b) => b.arrivalEpochMin),
       [1000],
     );
     repo.updateTrackedBus(bus?.id ?? 0, 1002, 10, '2026-12-08');
-    assert.deepEqual(repo.listTrackedBuses(subscription.id, 995), [
+    assert.deepEqual(repo.listTrackedBuses(subscription, 995), [
       { id: bus?.id, arrivalEpochMin: 1002, threshold: 10 },
     ]);
     assert.equal(repo.pruneNotifications('2026-12-08'), 1);
-    assert.equal(repo.listTrackedBuses(subscription.id, 0).length, 1);
+    assert.equal(repo.listTrackedBuses(subscription, 0).length, 1);
   });
 
-  it('una fila con JSON corrupto no impide leer las demás', () => {
+  it('los autobuses avisados se comparten entre las suscripciones de la misma línea, parada y chat', () => {
+    const { repo } = memoryRepo();
+    const first = repo.createSubscription(base);
+    const sibling = repo.createSubscription(base);
+    const otherChat = repo.createSubscription({ ...base, chatId: 99 });
+    const otherLine = repo.createSubscription({ ...base, line: 'C30' });
+    repo.trackBus(first.id, 1000, 15, '2026-12-07');
+    // También cuentan los de una suscripción ya borrada.
+    repo.deactivateSubscription(first.id, 10);
+    assert.equal(repo.listTrackedBuses(sibling, 0).length, 1);
+    assert.equal(repo.listTrackedBuses(otherChat, 0).length, 0);
+    assert.equal(repo.listTrackedBuses(otherLine, 0).length, 0);
+  });
+
+  it('una fila con horario corrupto o vacío no impide leer las demás', () => {
     const { db, repo } = memoryRepo();
-    repo.upsertSubscription({ ...base, days: [...base.days] });
-    db.prepare(
-      "INSERT INTO subscriptions (user_id, chat_id, stop_id, line, days, time_slots) VALUES (1, 1, '1', '4', 'no-json', '[]')",
-    ).run();
+    repo.createSubscription(base);
+    db.exec(`
+      INSERT INTO subscriptions (user_id, chat_id, stop_id, line, schedule)
+        VALUES (1, 1, '1', '4', 'no-json');
+      INSERT INTO subscriptions (user_id, chat_id, stop_id, line, schedule)
+        VALUES (1, 1, '1', '4', '{"L": [{"from": "7", "to": "8"}], "Z": []}');
+    `);
     const { subscriptions, invalid } = repo.listActiveSubscriptions();
     assert.equal(subscriptions.length, 1);
-    assert.equal(invalid.length, 1);
+    assert.equal(invalid.length, 2);
   });
 
   it('acumula las líneas conocidas de cada parada sin duplicados', () => {

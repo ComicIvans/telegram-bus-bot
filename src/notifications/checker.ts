@@ -86,7 +86,7 @@ async function checkSubscriptions(
   const byStop = new Map<string, Subscription[]>();
   for (const sub of subscriptions) {
     if (isPaused(sub.pausedUntil, lastWatchedDate)) continue;
-    if (!isWatchWindow(sub, now, timeZone, lookahead)) continue;
+    if (!isWatchWindow(sub.schedule, now, timeZone, lookahead)) continue;
     const list = byStop.get(sub.stopId) ?? [];
     list.push(sub);
     byStop.set(sub.stopId, list);
@@ -112,12 +112,15 @@ async function checkSubscriptions(
       continue;
     }
 
-    for (const sub of subs) {
+    // Las suscripciones de un mismo usuario y chat para la misma línea se
+    // tratan juntas, para no avisar dos veces del mismo autobús si sus
+    // horarios coinciden.
+    for (const group of groupSubscriptions(subs)) {
       try {
-        await notifySubscription(deps, sub, page, now);
+        await notifyGroup(deps, group, page, now);
       } catch (error) {
         logger.error('Error procesando una suscripción', {
-          subscriptionId: sub.id,
+          subscriptionIds: group.map((s) => s.id),
           error,
         });
       }
@@ -126,15 +129,29 @@ async function checkSubscriptions(
   return outcome;
 }
 
-async function notifySubscription(
+/** Agrupa por usuario, chat y línea (todas son de la misma parada). */
+function groupSubscriptions(subs: readonly Subscription[]): Subscription[][] {
+  const groups = new Map<string, Subscription[]>();
+  for (const sub of subs) {
+    const key = `${sub.userId}|${sub.chatId}|${sub.line}`;
+    const group = groups.get(key) ?? [];
+    group.push(sub);
+    groups.set(key, group);
+  }
+  return [...groups.values()];
+}
+
+async function notifyGroup(
   deps: CheckerDeps,
-  sub: Subscription,
+  group: readonly Subscription[],
   page: Extract<StopPage, { kind: 'stop' }>,
   now: Date,
 ): Promise<void> {
   const { repo, sender, timeZone, thresholds } = deps;
+  const sub = group[0];
+  if (!sub) return;
   const candidates = planNotifications(
-    sub,
+    group,
     page.arrivals,
     now,
     timeZone,
@@ -144,7 +161,7 @@ async function notifySubscription(
 
   const today = localTime(now, timeZone).date;
   const tracked = repo.listTrackedBuses(
-    sub.id,
+    sub,
     epochMinute(now) - ARRIVAL_TOLERANCE_MIN,
   );
   for (const decision of decideNotifications(candidates, tracked)) {
@@ -172,7 +189,10 @@ async function notifySubscription(
       {
         // Silencia el resto del día de servicio de este autobús (en una
         // franja que cruza la medianoche, el día en que empezó).
-        keyboard: notificationKeyboard(sub.id, candidate.serviceDate),
+        keyboard: notificationKeyboard(
+          candidate.subscriptionId,
+          candidate.serviceDate,
+        ),
       },
     );
     // Si el fallo es pasajero no se apunta, para reintentarlo en la siguiente
@@ -188,7 +208,7 @@ async function notifySubscription(
       );
     } else if (notified) {
       repo.trackBus(
-        sub.id,
+        candidate.subscriptionId,
         candidate.arrivalEpochMin,
         decision.candidate.threshold,
         today,

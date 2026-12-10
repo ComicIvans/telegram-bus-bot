@@ -1,8 +1,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applySchedule,
   formatDays,
+  formatSchedule,
+  isRemoval,
+  looksLikeSchedule,
   parseDays,
+  parseSchedule,
   parseLine,
   parsePauseDays,
   parseStopId,
@@ -117,6 +122,96 @@ describe('parseTimeSlots', () => {
     ]) {
       assert.throws(() => parseTimeSlots(bad), ValidationError, bad);
     }
+  });
+});
+
+describe('horario por días', () => {
+  const morning = [{ from: '07:30', to: '08:30' }];
+  const evening = [{ from: '17:00', to: '18:00' }];
+
+  it('interpreta un horario escrito de una vez', () => {
+    assert.deepEqual(
+      parseSchedule('L-V 07:30-08:30, 14:00-15:00\nS 10:00-12:00'),
+      [
+        {
+          days: ['L', 'M', 'X', 'J', 'V'],
+          slots: [
+            { from: '07:30', to: '08:30' },
+            { from: '14:00', to: '15:00' },
+          ],
+        },
+        { days: ['S'], slots: [{ from: '10:00', to: '12:00' }] },
+      ],
+    );
+    // Punto y coma entre grupos; un trozo sin días amplía el anterior.
+    assert.deepEqual(parseSchedule('S,D 10-12; 18:00-19:00; L quitar'), [
+      {
+        days: ['S', 'D'],
+        slots: [
+          { from: '10:00', to: '12:00' },
+          { from: '18:00', to: '19:00' },
+        ],
+      },
+      { days: ['L'], slots: null },
+    ]);
+    assert.deepEqual(parseSchedule('todos 7:30-8:30'), [
+      {
+        days: ['L', 'M', 'X', 'J', 'V', 'S', 'D'],
+        slots: morning,
+      },
+    ]);
+  });
+
+  it('rechaza horarios incompletos', () => {
+    for (const bad of ['L-V', '07:30-08:30', 'L-V 25:00-26:00', 'Z 8-9', '']) {
+      assert.throws(() => parseSchedule(bad), ValidationError, bad);
+    }
+  });
+
+  it('distingue un horario completo de una lista de días', () => {
+    assert.equal(looksLikeSchedule('L-V'), false);
+    assert.equal(looksLikeSchedule('todos'), false);
+    assert.equal(looksLikeSchedule('S,D 10-12'), true);
+    assert.equal(looksLikeSchedule('D quitar'), true);
+    assert.equal(isRemoval(' Quitar '), true);
+    assert.equal(isRemoval('ninguna'), true);
+    assert.equal(isRemoval('08:00-09:00'), false);
+  });
+
+  it('cambia solo los días indicados y quita los que se piden', () => {
+    const base = applySchedule({}, [
+      { days: ['L', 'M', 'X', 'J', 'V'], slots: morning },
+    ]);
+    const changed = applySchedule(base, [
+      { days: ['M'], slots: evening },
+      { days: ['V'], slots: null },
+    ]);
+    assert.deepEqual(changed, {
+      L: morning,
+      M: evening,
+      X: morning,
+      J: morning,
+    });
+    // No toca el horario de partida.
+    assert.deepEqual(Object.keys(base), ['L', 'M', 'X', 'J', 'V']);
+  });
+
+  it('muestra juntos los días con las mismas franjas', () => {
+    assert.deepEqual(
+      formatSchedule({
+        L: morning,
+        M: morning,
+        X: evening,
+        J: morning,
+        V: morning,
+        S: [...morning, ...evening],
+      }),
+      [
+        '📅 L,M,J,V · 🕒 07:30-08:30',
+        '📅 X · 🕒 17:00-18:00',
+        '📅 S · 🕒 07:30-08:30, 17:00-18:00',
+      ],
+    );
   });
 });
 
