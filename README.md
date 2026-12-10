@@ -8,21 +8,22 @@ Bot de Telegram para consultar cuándo pasan los próximos autobuses urbanos de 
 
 ## Qué hace
 
+- **Menú con botones**: debajo del cuadro de texto hay un menú fijo (🚏 Parada, ⭐ Mis paradas, 🔔 Mis avisos, ➕ Nuevo aviso, 🗺️ Líneas, ⏸️ Pausar) para no tener que usar comandos. Los comandos siguen funcionando, y tocar un botón del menú a mitad de un asistente lo deja y hace lo que pide el botón. Si no lo ves, envía `/start`.
 - **Consultar una parada**: escríbele el número (`1512`) o usa `/parada 1512`. Cada respuesta tiene un botón **🔄 Actualizar** y otro **🔔 Crear aviso**.
 - **Buscar paradas por nombre**: escribe parte del nombre (`catedral`) o usa `/buscar catedral`. Si solo hay una coincidencia, la muestra directamente; si hay pocas, salen como botones, y si hay muchas, como enlaces `/1512`. Cada línea de la respuesta enlaza a sus paradas (`/linea_4`).
 - **Líneas**: `/lineas` lista todas las líneas y `/linea 4` (o tocar `/linea_4`) muestra sus paradas en orden, con los transbordos.
 - **Paradas recientes**: `/misparadas` muestra tus últimas paradas consultadas como botones.
-- **Avisos**: `/suscribir` te guía para elegir parada, línea, días y franjas horarias. El bot te avisa 15, 10 y 5 minutos antes de que llegue cada autobús de esa línea dentro de tus franjas, una sola vez por umbral aunque la estimación oscile o el autobús se quede parado. Una franja puede cruzar la medianoche (`23:00-01:00`): la parte de después de las 00:00 cuenta como la noche del día en que empezó.
+- **Avisos**: **➕ Nuevo aviso** (o `/suscribir`) te guía para elegir parada, línea, días y franjas horarias. La línea y los días se eligen con botones: los atajos L-V, Finde y Todos, o los días sueltos marcados y **Listo**. Las horas se escriben. El bot te avisa 15, 10 y 5 minutos antes de que llegue cada autobús de esa línea dentro de tus franjas, una sola vez por umbral aunque la estimación oscile o el autobús se quede parado. Una franja puede cruzar la medianoche (`23:00-01:00`): la parte de después de las 00:00 cuenta como la noche del día en que empezó.
   - Lo normal es dar unos días y unas franjas para todos ellos (`L-V` y `07:30-08:30, 14:00-15:00`).
-  - Cada día puede tener sus propias franjas. Al crear el aviso, toca **➕ Otros días con otras horas** para añadir o cambiar días concretos; responde `quitar` para dejar de avisar esos días. También puedes escribir el horario de una vez, una línea por grupo de días:
+  - Cada día puede tener sus propias franjas. Al guardar el aviso salen los botones **➕ Otros días con otras horas** y **✅ Así está bien**. Con ➕ eliges otros días y sus horas; los demás se quedan como estaban, y **🚫 Quitar estos días** deja de avisar esos días. También puedes escribir el horario de una vez en la pregunta de los días, una línea por grupo de días:
     ```
     L-V 07:30-08:30, 14:00-15:00
     S 10:00-12:00
     ```
   - Puedes tener varios avisos para la misma parada y línea (por ejemplo, para pausarlos o borrarlos por separado). Si sus horarios coinciden, solo te avisa una vez de cada autobús.
   - Cada aviso trae un botón **🔕 No avisar más hoy**, que silencia el resto del día los avisos de esa línea en esa parada.
-  - `/missuscripciones`: ver avisos, **✏️ cambiar** todo su horario, **➕** añadir o cambiar algunos días, o **🗑️** borrarlos.
-  - `/pausar` (solo hoy) o `/pausar 3` (3 días); `/reanudar` para reactivarlos.
+  - **🔔 Mis avisos** (`/missuscripciones`): ver avisos, **✏️ cambiar** todo su horario, **➕** añadir o cambiar algunos días, o **🗑️** borrarlos.
+  - **⏸️ Pausar**: pausa todos los avisos hoy, 3 días o una semana, o los reanuda. También con `/pausar 3` y `/reanudar`.
   - `/cancelar` sale de cualquier asistente a medias.
 - **Acceso restringido** a los usuarios de `ALLOWED_USER_IDS`. A cualquier otra persona le responde con su ID de Telegram, para que puedas añadirlo.
 

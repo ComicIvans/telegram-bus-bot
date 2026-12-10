@@ -2,14 +2,10 @@ import { Markup } from 'telegraf';
 import type { BotContext, BotDeps } from './context.ts';
 import { describeError } from './errors.ts';
 import { escapeHtml, formatSubscription } from '../format.ts';
-import { formatSchedule } from '../validation.ts';
-import {
-  addDaysCallback,
-  SUBSCRIBE_SCENE,
-  type SubscribeState,
-} from './scenes.ts';
+import { formatSchedule, parsePauseDays, scheduleDays } from '../validation.ts';
+import { SUBSCRIBE_SCENE, type SubscribeState } from './scenes.ts';
+import { addDaysCallback, pauseKeyboard } from './menu.ts';
 import { addDays, formatShortDate, localTime } from '../time.ts';
-import { parsePauseDays } from '../validation.ts';
 
 function today(deps: BotDeps): string {
   return localTime(new Date(), deps.config.timeZone).date;
@@ -19,7 +15,7 @@ function renderSubscriptions(deps: BotDeps, userId: number) {
   const subs = deps.repo.listUserSubscriptions(userId);
   if (subs.length === 0) {
     return {
-      text: 'No tienes avisos. Crea uno con /suscribir.',
+      text: 'No tienes avisos. Crea uno con ➕ Nuevo aviso.',
       keyboard: undefined,
     };
   }
@@ -106,6 +102,8 @@ export async function editSubscription(
     stopId: sub.stopId,
     stopName,
     line: sub.line,
+    // Al cambiarlo todo, el selector empieza con los días que ya tiene.
+    days: mode === 'replace' ? scheduleDays(sub.schedule) : [],
   };
   await ctx.scene.enter(SUBSCRIBE_SCENE, state);
 }
@@ -143,9 +141,65 @@ export async function muteSubscription(
         ? 'esta noche'
         : `el ${formatShortDate(date)}`;
   await ctx.answerCbQuery(
-    `🔕 No te avisaré más ${when} de esta línea en esta parada. /reanudar reactiva todos tus avisos.`,
+    `🔕 No te avisaré más ${when} de esta línea en esta parada. Para reactivarlos: ⏸️ Pausar → ▶️ Reanudar.`,
   );
   await removeButton();
+}
+
+/** Menú de «⏸️ Pausar»: hoy, 3 días, una semana o reanudar. */
+export async function showPauseMenu(ctx: BotContext, deps: BotDeps) {
+  if (!ctx.from) return;
+  const subs = deps.repo.listUserSubscriptions(ctx.from.id);
+  if (subs.length === 0) {
+    await ctx.reply('No tienes avisos que pausar.');
+    return;
+  }
+  const day = today(deps);
+  const pausedUntil = subs
+    .map((s) => s.pausedUntil)
+    .filter((d): d is string => d !== null && d >= day)
+    .sort()
+    .at(-1);
+  const status = pausedUntil
+    ? `Ahora hay avisos en pausa hasta el ${formatShortDate(pausedUntil)} (incluido).\n\n`
+    : '';
+  await ctx.reply(`⏸️ ${status}¿Hasta cuándo pauso todos tus avisos?`, {
+    reply_markup: pauseKeyboard(pausedUntil !== undefined),
+  });
+}
+
+/** Pausa todos los avisos `days` días (1 = solo hoy). Devuelve el mensaje. */
+function pauseAll(deps: BotDeps, userId: number, days: number): string {
+  const until = addDays(today(deps), days - 1);
+  const count = deps.repo.setPausedUntil(userId, until);
+  if (count === 0) return 'No tienes avisos que pausar.';
+  const when =
+    days === 1 ? 'hoy' : `hasta el ${formatShortDate(until)} (incluido)`;
+  return `⏸️ Avisos pausados ${when}. Puedes reactivarlos antes con ⏸️ Pausar → ▶️ Reanudar, o con /reanudar.`;
+}
+
+function resumeAll(deps: BotDeps, userId: number): string {
+  const count = deps.repo.setPausedUntil(userId, null);
+  return count === 0 ? 'No tienes avisos.' : '▶️ Avisos reactivados.';
+}
+
+/** Botones del menú de pausa: cambia el propio mensaje por el resultado. */
+export async function pauseFromButton(
+  ctx: BotContext,
+  deps: BotDeps,
+  choice: string,
+) {
+  if (!ctx.from) return;
+  if (choice !== 'resume' && !(Number(choice) >= 1 && Number(choice) <= 30)) {
+    await ctx.answerCbQuery();
+    return;
+  }
+  const text =
+    choice === 'resume'
+      ? resumeAll(deps, ctx.from.id)
+      : pauseAll(deps, ctx.from.id, Number(choice));
+  await ctx.answerCbQuery();
+  await ctx.editMessageText(text).catch(() => ctx.reply(text));
 }
 
 export async function pauseSubscriptions(
@@ -154,6 +208,10 @@ export async function pauseSubscriptions(
   payload: string,
 ) {
   if (!ctx.from) return;
+  if (payload.trim() === '') {
+    await showPauseMenu(ctx, deps);
+    return;
+  }
   let days;
   try {
     days = parsePauseDays(payload);
@@ -161,21 +219,10 @@ export async function pauseSubscriptions(
     await ctx.reply(describeError(error));
     return;
   }
-  const until = addDays(today(deps), days - 1);
-  const count = deps.repo.setPausedUntil(ctx.from.id, until);
-  if (count === 0) {
-    await ctx.reply('No tienes avisos que pausar.');
-    return;
-  }
-  const when =
-    days === 1 ? 'hoy' : `hasta el ${formatShortDate(until)} (incluido)`;
-  await ctx.reply(
-    `⏸️ Avisos pausados ${when}. Puedes reactivarlos antes con /reanudar.`,
-  );
+  await ctx.reply(pauseAll(deps, ctx.from.id, days));
 }
 
 export async function resumeSubscriptions(ctx: BotContext, deps: BotDeps) {
   if (!ctx.from) return;
-  const count = deps.repo.setPausedUntil(ctx.from.id, null);
-  await ctx.reply(count === 0 ? 'No tienes avisos.' : '▶️ Avisos reactivados.');
+  await ctx.reply(resumeAll(deps, ctx.from.id));
 }

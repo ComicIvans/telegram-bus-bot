@@ -1,4 +1,4 @@
-import { Markup, Scenes, session, Telegraf } from 'telegraf';
+import { Scenes, session, Telegraf } from 'telegraf';
 import { message } from 'telegraf/filters';
 import { COMMANDS, type BotContext, type BotDeps } from './context.ts';
 import { authorize, logUpdates } from './middleware.ts';
@@ -16,9 +16,19 @@ import {
   editSubscription,
   listSubscriptions,
   muteSubscription,
+  pauseFromButton,
   pauseSubscriptions,
   resumeSubscriptions,
+  showPauseMenu,
 } from './subscriptions.ts';
+import {
+  mainMenu,
+  menuAction,
+  PAUSE_CALLBACK,
+  SUBSCRIPTION_DONE,
+  WIZARD_CALLBACK_PREFIX,
+  type MenuAction,
+} from './menu.ts';
 import { MUTE_CALLBACK } from '../notifications/keyboard.ts';
 import { parseStopId } from '../validation.ts';
 
@@ -30,7 +40,8 @@ const HELP_TEXT =
   '<b>Comandos</b>\n' +
   COMMANDS.map((c) => `/${c.command} · ${c.description}`).join('\n') +
   '\n\nEn los resultados puedes tocar /1512 para ver esa parada, o /linea_4 ' +
-  'para ver las paradas de una línea.';
+  'para ver las paradas de una línea.\n\n' +
+  'Lo más habitual también lo tienes en los botones de abajo.';
 
 export function createBot(deps: BotDeps): Telegraf<BotContext> {
   const { config, logger } = deps;
@@ -67,7 +78,7 @@ export function createBot(deps: BotDeps): Telegraf<BotContext> {
     if (!recent || !text || text.startsWith('/')) return next();
     await ctx.reply(
       `El asistente anterior ha caducado por inactividad. Empieza de nuevo con /${command}.`,
-      Markup.removeKeyboard(),
+      mainMenu(),
     );
   });
 
@@ -81,10 +92,30 @@ export function createBot(deps: BotDeps): Telegraf<BotContext> {
   stage.command('cancelar', async (ctx) => {
     if (ctx.scene.current) {
       await ctx.scene.leave();
-      await ctx.reply('Cancelado.', Markup.removeKeyboard());
+      await ctx.reply('Cancelado.', mainMenu());
     } else {
-      await ctx.reply('No hay nada que cancelar.');
+      await ctx.reply('No hay nada que cancelar.', mainMenu());
     }
+  });
+
+  // Menú fijo. Funciona también a mitad de un asistente: tocar otro botón es
+  // la forma natural de dejar lo que se estaba haciendo.
+  const menuHandlers: Record<
+    MenuAction,
+    (ctx: BotContext) => Promise<unknown>
+  > = {
+    stop: (ctx) => ctx.scene.enter(STOP_QUERY_SCENE),
+    favorites: (ctx) => showFavorites(ctx, deps),
+    subscriptions: (ctx) => listSubscriptions(ctx, deps),
+    subscribe: (ctx) => ctx.scene.enter(SUBSCRIBE_SCENE, {}),
+    lines: (ctx) => showLineCatalog(ctx),
+    pause: (ctx) => showPauseMenu(ctx, deps),
+  };
+  stage.on(message('text'), async (ctx, next) => {
+    const action = menuAction(ctx.message.text);
+    if (!action) return next();
+    if (ctx.scene.current) await ctx.scene.leave();
+    await menuHandlers[action](ctx);
   });
   stage.action(/^stop:refresh:(\d{1,6})$/, (ctx) =>
     showStop(ctx, deps, ctx.match[1] ?? '', { edit: true }),
@@ -107,14 +138,30 @@ export function createBot(deps: BotDeps): Telegraf<BotContext> {
   stage.action(/^sub:add:(\d+)$/, (ctx) =>
     editSubscription(ctx, deps, Number(ctx.match[1]), 'add'),
   );
+  stage.action(SUBSCRIPTION_DONE, async (ctx) => {
+    await ctx.answerCbQuery('👍');
+    await ctx.editMessageReplyMarkup(undefined).catch(() => undefined);
+  });
+  stage.action(PAUSE_CALLBACK, (ctx) =>
+    pauseFromButton(ctx, deps, ctx.match[1] ?? ''),
+  );
   stage.action(MUTE_CALLBACK, (ctx) => {
     const [, id, year, month, day] = ctx.match;
     return muteSubscription(ctx, deps, Number(id), `${year}-${month}-${day}`);
   });
   bot.use(stage.middleware());
 
-  bot.start((ctx) => ctx.reply(HELP_TEXT, { parse_mode: 'HTML' }));
-  bot.help((ctx) => ctx.reply(HELP_TEXT, { parse_mode: 'HTML' }));
+  // Botones de un asistente que ya ha terminado.
+  bot.action(new RegExp(`^${WIZARD_CALLBACK_PREFIX}`), (ctx) =>
+    ctx.answerCbQuery('Ese paso ya ha terminado'),
+  );
+
+  bot.start((ctx) =>
+    ctx.reply(HELP_TEXT, { parse_mode: 'HTML', ...mainMenu() }),
+  );
+  bot.help((ctx) =>
+    ctx.reply(HELP_TEXT, { parse_mode: 'HTML', ...mainMenu() }),
+  );
 
   bot.command('parada', (ctx) =>
     ctx.payload.trim()
@@ -154,13 +201,19 @@ export function createBot(deps: BotDeps): Telegraf<BotContext> {
 
   bot.on(message('text'), async (ctx) => {
     if (ctx.message.text.startsWith('/')) {
-      await ctx.reply('No conozco ese comando. Usa /help para ver la lista.');
+      await ctx.reply(
+        'No conozco ese comando. Usa /help para ver la lista.',
+        mainMenu(),
+      );
       return;
     }
     await handleStopQuery(ctx, deps, ctx.message.text);
   });
   bot.on(message(), (ctx) =>
-    ctx.reply('Escríbeme un número de parada, un nombre o usa /help.'),
+    ctx.reply(
+      'Escríbeme un número de parada, un nombre o usa los botones de abajo.',
+      mainMenu(),
+    ),
   );
 
   bot.catch(async (error, ctx) => {
