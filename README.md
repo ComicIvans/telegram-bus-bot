@@ -9,7 +9,7 @@ Bot de Telegram para consultar cuándo pasan los próximos autobuses urbanos de 
 ## Qué hace
 
 - **Menú con botones**: debajo del cuadro de texto hay un menú fijo (🚏 Parada, ⭐ Mis paradas, 🔔 Mis avisos, ➕ Nuevo aviso, 🗺️ Líneas, ⏸️ Pausar) para no tener que usar comandos. Los comandos siguen funcionando, y tocar un botón del menú a mitad de un asistente lo deja y hace lo que pide el botón. Si no lo ves, envía `/start`.
-- **Consultar una parada**: escríbele el número (`1512`) o usa `/parada 1512`. Cada respuesta tiene un botón **🔄 Actualizar** y otro **🔔 Crear aviso**.
+- **Consultar una parada**: escríbele el número (`1512`) o usa `/parada 1512`. Cada respuesta tiene los botones **🔄 Actualizar**, **⏱️ Avisar ahora** y **🔔 Crear aviso fijo**.
 - **Buscar paradas por nombre**: escribe parte del nombre (`catedral`) o usa `/buscar catedral`. Si solo hay una coincidencia, la muestra directamente; si hay pocas, salen como botones, y si hay muchas, como enlaces `/1512`. Cada línea de la respuesta enlaza a sus paradas (`/linea_4`).
 - **Líneas**: `/lineas` lista todas las líneas y `/linea 4` (o tocar `/linea_4`) muestra sus paradas en orden, con los transbordos.
 - **Paradas recientes**: `/misparadas` muestra tus últimas paradas consultadas como botones.
@@ -21,7 +21,8 @@ Bot de Telegram para consultar cuándo pasan los próximos autobuses urbanos de 
     S 10:00-12:00
     ```
   - Puedes tener varios avisos para la misma parada y línea (por ejemplo, para pausarlos o borrarlos por separado). Si sus horarios coinciden, solo te avisa una vez de cada autobús.
-  - Cada aviso trae un botón **🔕 No avisar más hoy**, que silencia el resto del día los avisos de esa línea en esa parada.
+  - Cada aviso trae un botón **🔕 No avisar más hoy**, que silencia el resto del día los avisos de esa línea en esa parada (y cancela el aviso temporal que hubiera para ellas).
+  - **Avisos temporales**: en una parada, **⏱️ Avisar ahora** vigila una línea solo durante un rato (15 min, 30 min, 1 h o 2 h). Avisa de los autobuses que lleguen en ese rato, con los mismos umbrales, y después se borra solo. No le afectan las pausas; su aviso trae un botón **🔕 Dejar de avisar** que lo cancela. Si creas otro para la misma parada y línea, sustituye al anterior.
   - **🔔 Mis avisos** (`/missuscripciones`): ver avisos, **✏️ cambiar** todo su horario, **➕** añadir o cambiar algunos días, o **🗑️** borrarlos.
   - **⏸️ Pausar**: pausa todos los avisos hoy, 3 días o una semana, o los reanuda. También con `/pausar 3` y `/reanudar`.
   - `/cancelar` sale de cualquier asistente a medias.

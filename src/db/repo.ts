@@ -1,5 +1,5 @@
 import type { Database } from './database.ts';
-import { DAY_CODES } from '../time.ts';
+import { DAY_CODES, epochMinute } from '../time.ts';
 import {
   normalizeLine,
   scheduleDays,
@@ -19,6 +19,11 @@ export interface Subscription {
   schedule: WeekSchedule;
   /** Fecha YYYY-MM-DD (incluida) hasta la que está en pausa, o null. */
   pausedUntil: string | null;
+  /**
+   * Solo en los avisos temporales: minuto absoluto en que caducan. Su horario
+   * es una única franja, la de los minutos que se vigilan.
+   */
+  expiresAt: number | null;
 }
 
 export interface KnownStop {
@@ -40,6 +45,7 @@ interface SubscriptionRow {
   line: string;
   schedule: string;
   paused_until: string | null;
+  expires_at: number | null;
 }
 
 /** Una fila con JSON corrupto no se descarta en silencio: se informa. */
@@ -100,6 +106,7 @@ function toSubscription(row: SubscriptionRow): Subscription {
     line: row.line,
     schedule: parseSchedule(row.schedule, row.id),
     pausedUntil: row.paused_until,
+    expiresAt: row.expires_at === null ? null : Number(row.expires_at),
   };
 }
 
@@ -138,6 +145,24 @@ export function createRepo(db: Database) {
       .prepare('SELECT * FROM subscriptions WHERE id = ? AND active = 1')
       .get(id) as SubscriptionRow | undefined;
     return row ? toSubscription(row) : null;
+  }
+
+  const nowMinute = () => epochMinute(new Date());
+
+  /** Da de baja los avisos temporales del usuario para esa parada y línea. */
+  function cancelTemporaryFor(group: {
+    userId: number;
+    stopId: string;
+    line: string;
+  }): number {
+    const result = db
+      .prepare(
+        `UPDATE subscriptions SET active = 0
+         WHERE user_id = ? AND stop_id = ? AND line = ? AND active = 1
+           AND expires_at IS NOT NULL`,
+      )
+      .run(group.userId, group.stopId, group.line);
+    return Number(result.changes);
   }
 
   return {
@@ -194,11 +219,14 @@ export function createRepo(db: Database) {
 
     getSubscription,
 
-    /** Cuántos avisos activos tiene el usuario para esta parada y línea. */
+    /**
+     * Cuántos avisos activos (sin contar los temporales) tiene el usuario para
+     * esta parada y línea.
+     */
     countSubscriptions(userId: number, stopId: string, line: string): number {
       const row = db
         .prepare(
-          'SELECT COUNT(*) AS n FROM subscriptions WHERE user_id = ? AND stop_id = ? AND line = ? AND active = 1',
+          'SELECT COUNT(*) AS n FROM subscriptions WHERE user_id = ? AND stop_id = ? AND line = ? AND active = 1 AND expires_at IS NULL',
         )
         .get(userId, stopId, line) as { n: number } | undefined;
       return Number(row?.n ?? 0);
@@ -215,11 +243,13 @@ export function createRepo(db: Database) {
       stopId: string;
       line: string;
       schedule: WeekSchedule;
+      /** Solo para los avisos temporales (ver Subscription.expiresAt). */
+      expiresAt?: number;
     }): Subscription {
       const result = db
         .prepare(
-          `INSERT INTO subscriptions (user_id, chat_id, stop_id, line, schedule)
-           VALUES (?, ?, ?, ?, ?)`,
+          `INSERT INTO subscriptions (user_id, chat_id, stop_id, line, schedule, expires_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
         )
         .run(
           input.userId,
@@ -227,6 +257,7 @@ export function createRepo(db: Database) {
           input.stopId,
           input.line,
           JSON.stringify(input.schedule),
+          input.expiresAt ?? null,
         );
       const subscription = getSubscription(Number(result.lastInsertRowid));
       if (!subscription) throw new Error('No se pudo guardar la suscripción.');
@@ -235,7 +266,7 @@ export function createRepo(db: Database) {
 
     /**
      * Cambia el horario de una suscripción del usuario (y el chat al que
-     * avisar). Devuelve null si no es suya o ya no existe.
+     * avisar). Devuelve null si no es suya, ya no existe o es temporal.
      */
     updateSchedule(
       id: number,
@@ -245,32 +276,41 @@ export function createRepo(db: Database) {
     ): Subscription | null {
       const result = db
         .prepare(
-          'UPDATE subscriptions SET schedule = ?, chat_id = ? WHERE id = ? AND user_id = ? AND active = 1',
+          'UPDATE subscriptions SET schedule = ?, chat_id = ? WHERE id = ? AND user_id = ? AND active = 1 AND expires_at IS NULL',
         )
         .run(JSON.stringify(schedule), chatId, id, userId);
       return Number(result.changes) > 0 ? getSubscription(id) : null;
     },
 
-    listUserSubscriptions(userId: number): Subscription[] {
+    /** Avisos activos del usuario, sin los temporales ya caducados. */
+    listUserSubscriptions(
+      userId: number,
+      nowEpochMin = nowMinute(),
+    ): Subscription[] {
       const rows = db
         .prepare(
-          'SELECT * FROM subscriptions WHERE user_id = ? AND active = 1 ORDER BY stop_id, line, id',
+          `SELECT * FROM subscriptions
+           WHERE user_id = ? AND active = 1 AND (expires_at IS NULL OR expires_at > ?)
+           ORDER BY stop_id, line, id`,
         )
-        .all(userId) as unknown as SubscriptionRow[];
+        .all(userId, nowEpochMin) as unknown as SubscriptionRow[];
       return rows.map(toSubscription);
     },
 
     /**
-     * Todas las suscripciones activas. Las filas corruptas se devuelven aparte
-     * para que quien llame pueda registrarlas sin que bloqueen al resto.
+     * Todas las suscripciones activas, sin los avisos temporales ya
+     * caducados. Las filas corruptas se devuelven aparte para que quien llame
+     * pueda registrarlas sin que bloqueen al resto.
      */
-    listActiveSubscriptions(): {
+    listActiveSubscriptions(nowEpochMin = nowMinute()): {
       subscriptions: Subscription[];
       invalid: InvalidRowError[];
     } {
       const rows = db
-        .prepare('SELECT * FROM subscriptions WHERE active = 1')
-        .all() as unknown as SubscriptionRow[];
+        .prepare(
+          'SELECT * FROM subscriptions WHERE active = 1 AND (expires_at IS NULL OR expires_at > ?)',
+        )
+        .all(nowEpochMin) as unknown as SubscriptionRow[];
       const subscriptions: Subscription[] = [];
       const invalid: InvalidRowError[] = [];
       for (const row of rows) {
@@ -282,6 +322,68 @@ export function createRepo(db: Database) {
         }
       }
       return { subscriptions, invalid };
+    },
+
+    /**
+     * Da de baja los avisos temporales que ya han caducado. Devuelve cuántos.
+     */
+    expireSubscriptions(nowEpochMin: number): number {
+      const result = db
+        .prepare(
+          'UPDATE subscriptions SET active = 0 WHERE active = 1 AND expires_at IS NOT NULL AND expires_at <= ?',
+        )
+        .run(nowEpochMin);
+      return Number(result.changes);
+    },
+
+    /**
+     * Crea un aviso temporal y da de baja los temporales que el usuario
+     * tuviera para la misma parada y línea: el nuevo los sustituye.
+     */
+    createTemporarySubscription(input: {
+      userId: number;
+      chatId: number;
+      stopId: string;
+      line: string;
+      schedule: WeekSchedule;
+      expiresAt: number;
+    }): Subscription {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        cancelTemporaryFor(input);
+        const result = db
+          .prepare(
+            `INSERT INTO subscriptions (user_id, chat_id, stop_id, line, schedule, expires_at)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            input.userId,
+            input.chatId,
+            input.stopId,
+            input.line,
+            JSON.stringify(input.schedule),
+            input.expiresAt,
+          );
+        db.exec('COMMIT');
+        const subscription = getSubscription(Number(result.lastInsertRowid));
+        if (!subscription) throw new Error('No se pudo guardar el aviso.');
+        return subscription;
+      } catch (error) {
+        if (db.isTransaction) db.exec('ROLLBACK');
+        throw error;
+      }
+    },
+
+    cancelTemporaryFor,
+
+    /** Da de baja un aviso temporal si pertenece al usuario. */
+    cancelTemporarySubscription(id: number, userId: number): boolean {
+      const result = db
+        .prepare(
+          'UPDATE subscriptions SET active = 0 WHERE id = ? AND user_id = ? AND active = 1 AND expires_at IS NOT NULL',
+        )
+        .run(id, userId);
+      return Number(result.changes) > 0;
     },
 
     /** Da de baja una suscripción si pertenece al usuario. */
@@ -298,7 +400,8 @@ export function createRepo(db: Database) {
      * Pausa hasta `date` (incluido) la suscripción y las demás del usuario
      * para la misma parada y línea, sin acortar una pausa más larga que ya
      * tuvieran: el botón «No avisar más hoy» vale para esa línea en esa
-     * parada. Devuelve false si no es suya o no queda ninguna activa.
+     * parada. Los avisos temporales no se pausan: se cancelan aparte.
+     * Devuelve false si no es suya o no queda ninguna activa.
      */
     pauseSubscription(id: number, userId: number, date: string): boolean {
       const result = db
@@ -308,7 +411,7 @@ export function createRepo(db: Database) {
              WHEN paused_until IS NOT NULL AND paused_until > ? THEN paused_until
              ELSE ?
            END
-           WHERE user_id = ? AND active = 1
+           WHERE user_id = ? AND active = 1 AND expires_at IS NULL
              AND (stop_id, line) = (
                SELECT stop_id, line FROM subscriptions WHERE id = ? AND user_id = ?
              )`,
@@ -318,9 +421,9 @@ export function createRepo(db: Database) {
     },
 
     /**
-     * Pausa hasta `date` (incluido) todas las suscripciones del usuario, sin
-     * acortar las que ya estaban pausadas hasta más tarde. Con null, las
-     * reanuda todas.
+     * Pausa hasta `date` (incluido) todas las suscripciones del usuario
+     * (salvo los avisos temporales), sin acortar las que ya estaban pausadas
+     * hasta más tarde. Con null, las reanuda todas.
      */
     setPausedUntil(userId: number, date: string | null): number {
       const result =
@@ -337,7 +440,7 @@ export function createRepo(db: Database) {
                    WHEN paused_until IS NOT NULL AND paused_until > ? THEN paused_until
                    ELSE ?
                  END
-                 WHERE user_id = ? AND active = 1`,
+                 WHERE user_id = ? AND active = 1 AND expires_at IS NULL`,
               )
               .run(date, date, userId);
       return Number(result.changes);

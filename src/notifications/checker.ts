@@ -5,7 +5,10 @@ import type { Sender, SendResult } from './sender.ts';
 import type { Logger } from '../logger.ts';
 import { addDays, epochMinute, localTime } from '../time.ts';
 import { formatNotification } from '../format.ts';
-import { notificationKeyboard } from './keyboard.ts';
+import {
+  notificationKeyboard,
+  temporaryNotificationKeyboard,
+} from './keyboard.ts';
 import {
   ARRIVAL_TOLERANCE_MIN,
   decideNotifications,
@@ -55,6 +58,10 @@ export function createNotificationChecker(
 
   return {
     async run(now = new Date()) {
+      const expired = deps.repo.expireSubscriptions(epochMinute(now));
+      if (expired > 0) {
+        deps.logger.debug('Avisos temporales caducados', { expired });
+      }
       const outcome = await checkSubscriptions(deps, now);
       await trackSourceHealth(deps, source, outcome, now);
       pruneHistory(deps, now);
@@ -80,7 +87,9 @@ async function checkSubscriptions(
     timeZone,
   ).date;
 
-  const { subscriptions, invalid } = repo.listActiveSubscriptions();
+  const { subscriptions, invalid } = repo.listActiveSubscriptions(
+    epochMinute(now),
+  );
   for (const error of invalid) logger.error(error.message);
 
   const byStop = new Map<string, Subscription[]>();
@@ -187,12 +196,17 @@ async function notifyGroup(
         route: candidate.route,
       }),
       {
-        // Silencia el resto del día de servicio de este autobús (en una
-        // franja que cruza la medianoche, el día en que empezó).
-        keyboard: notificationKeyboard(
-          candidate.subscriptionId,
-          candidate.serviceDate,
-        ),
+        // Un aviso temporal se cancela. Uno normal se silencia el resto del
+        // día de servicio de este autobús (en una franja que cruza la
+        // medianoche, el día en que empezó).
+        keyboard: group.some(
+          (s) => s.id === candidate.subscriptionId && s.expiresAt !== null,
+        )
+          ? temporaryNotificationKeyboard(candidate.subscriptionId)
+          : notificationKeyboard(
+              candidate.subscriptionId,
+              candidate.serviceDate,
+            ),
       },
     );
     // Si el fallo es pasajero no se apunta, para reintentarlo en la siguiente

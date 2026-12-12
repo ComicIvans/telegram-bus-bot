@@ -127,6 +127,14 @@ export function formatSubscription(
   const stop = stopName
     ? `${escapeHtml(sub.stopId)} · ${escapeHtml(stopName)}`
     : escapeHtml(sub.stopId);
+  if (sub.expiresAt !== null) {
+    // Su horario es una sola franja, la de los minutos que vigila.
+    const until = Object.values(sub.schedule)[0]?.[0]?.to ?? '?';
+    return (
+      `<b>#${sub.id}</b> · Línea <b>${escapeHtml(sub.line)}</b> en la parada ${stop}\n` +
+      `   ⏱️ Temporal: autobuses que lleguen hasta las ${until}`
+    );
+  }
   const paused =
     sub.pausedUntil && sub.pausedUntil >= today
       ? `\n   ⏸️ En pausa hasta el ${formatShortDate(sub.pausedUntil)} (incluido)`

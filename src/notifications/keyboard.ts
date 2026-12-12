@@ -22,3 +22,27 @@ export function notificationKeyboard(
     ],
   };
 }
+
+/** tmp:cancel:<id> -> cancelar ese aviso temporal. */
+export const CANCEL_TEMPORARY_CALLBACK = /^tmp:cancel:(\d+)$/;
+
+export const cancelTemporaryCallback = (id: number) => `tmp:cancel:${id}`;
+
+/**
+ * Botón que acompaña a cada aviso temporal. No sirve el de «No avisar más
+ * hoy»: pausaría también los avisos normales de esa línea y parada.
+ */
+export function temporaryNotificationKeyboard(
+  subscriptionId: number,
+): InlineKeyboardMarkup {
+  return {
+    inline_keyboard: [
+      [
+        {
+          text: '🔕 Dejar de avisar',
+          callback_data: cancelTemporaryCallback(subscriptionId),
+        },
+      ],
+    ],
+  };
+}

@@ -29,11 +29,16 @@ function renderSubscriptions(deps: BotDeps, userId: number) {
       .join('\n\n') +
     '\n\n✏️ cambia los días y las horas de un aviso, ➕ le añade días con ' +
     'otras horas (o cambia solo algunos) y 🗑️ lo borra.';
-  const rows = subs.map((s) => [
-    Markup.button.callback(`✏️ #${s.id}`, `sub:edit:${s.id}`),
-    Markup.button.callback(`➕ #${s.id}`, addDaysCallback(s.id)),
-    Markup.button.callback(`🗑️ #${s.id}`, `sub:del:${s.id}`),
-  ]);
+  // Los temporales solo se pueden borrar: cambiarlos los haría semanales.
+  const rows = subs.map((s) =>
+    s.expiresAt !== null
+      ? [Markup.button.callback(`🗑️ #${s.id}`, `sub:del:${s.id}`)]
+      : [
+          Markup.button.callback(`✏️ #${s.id}`, `sub:edit:${s.id}`),
+          Markup.button.callback(`➕ #${s.id}`, addDaysCallback(s.id)),
+          Markup.button.callback(`🗑️ #${s.id}`, `sub:del:${s.id}`),
+        ],
+  );
   return { text, keyboard: Markup.inlineKeyboard(rows) };
 }
 
@@ -76,6 +81,10 @@ export async function editSubscription(
   const sub = deps.repo.getSubscription(id);
   if (!sub || sub.userId !== ctx.from.id) {
     await ctx.answerCbQuery('Ese aviso ya no existe');
+    return;
+  }
+  if (sub.expiresAt !== null) {
+    await ctx.answerCbQuery('Los avisos temporales no se pueden cambiar');
     return;
   }
   await ctx.answerCbQuery();
@@ -129,11 +138,19 @@ export async function muteSubscription(
     await removeButton();
     return;
   }
-  if (!deps.repo.pauseSubscription(id, ctx.from.id, date)) {
+  const sub = deps.repo.getSubscription(id);
+  if (!sub || !deps.repo.pauseSubscription(id, ctx.from.id, date)) {
     await ctx.answerCbQuery('Ese aviso ya no existe');
     await removeButton();
     return;
   }
+  // Los temporales no se pausan: se cancelan, para que no siga avisando de
+  // esta línea en esta parada.
+  deps.repo.cancelTemporaryFor({
+    userId: ctx.from.id,
+    stopId: sub.stopId,
+    line: sub.line,
+  });
   const when =
     date === day
       ? 'hoy'
@@ -149,7 +166,10 @@ export async function muteSubscription(
 /** Menú de «⏸️ Pausar»: hoy, 3 días, una semana o reanudar. */
 export async function showPauseMenu(ctx: BotContext, deps: BotDeps) {
   if (!ctx.from) return;
-  const subs = deps.repo.listUserSubscriptions(ctx.from.id);
+  // Los avisos temporales no se pausan.
+  const subs = deps.repo
+    .listUserSubscriptions(ctx.from.id)
+    .filter((s) => s.expiresAt === null);
   if (subs.length === 0) {
     await ctx.reply('No tienes avisos que pausar.');
     return;

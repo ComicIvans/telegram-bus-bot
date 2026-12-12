@@ -379,3 +379,55 @@ describe('repo', () => {
     assert.equal(repo.listFavoriteStops(20).length, 1);
   });
 });
+
+describe('avisos temporales en el repo', () => {
+  const temp = (expiresAt: number, line = '4') => ({
+    userId: 10,
+    chatId: 10,
+    stopId: '1512',
+    line,
+    schedule: { L: [{ from: '18:00', to: '18:30' }] },
+    expiresAt,
+  });
+
+  it('los caducados no se listan y se dan de baja', () => {
+    const { repo } = memoryRepo();
+    const sub = repo.createTemporarySubscription(temp(1000));
+    assert.equal(sub.expiresAt, 1000);
+    assert.equal(repo.listActiveSubscriptions(999).subscriptions.length, 1);
+    assert.equal(repo.listActiveSubscriptions(1000).subscriptions.length, 0);
+    assert.equal(repo.listUserSubscriptions(10, 1000).length, 0);
+    assert.equal(repo.expireSubscriptions(999), 0);
+    assert.equal(repo.expireSubscriptions(1000), 1);
+    assert.equal(repo.getSubscription(sub.id), null);
+  });
+
+  it('uno nuevo sustituye al de la misma parada y línea', () => {
+    const { repo } = memoryRepo();
+    const first = repo.createTemporarySubscription(temp(1000));
+    const other = repo.createTemporarySubscription(temp(1000, 'C30'));
+    const second = repo.createTemporarySubscription(temp(2000));
+    const ids = repo.listUserSubscriptions(10, 0).map((s) => s.id);
+    assert.deepEqual(ids.sort(), [other.id, second.id].sort());
+    assert.equal(repo.getSubscription(first.id), null);
+  });
+
+  it('no se pausan, no se editan, no cuentan como fijos y se cancelan aparte', () => {
+    const { repo } = memoryRepo();
+    const fixed = repo.createSubscription({
+      ...temp(0),
+      expiresAt: undefined,
+      schedule: { L: [{ from: '07:00', to: '08:00' }] },
+    });
+    const sub = repo.createTemporarySubscription(temp(1000));
+    assert.equal(repo.setPausedUntil(10, '2026-12-31'), 1);
+    assert.equal(repo.pauseSubscription(fixed.id, 10, '2026-12-31'), true);
+    assert.equal(repo.getSubscription(sub.id)?.pausedUntil, null);
+    assert.equal(repo.updateSchedule(sub.id, 10, 10, {}), null);
+    assert.equal(repo.countSubscriptions(10, '1512', '4'), 1);
+    assert.equal(repo.cancelTemporarySubscription(fixed.id, 10), false);
+    assert.equal(repo.cancelTemporarySubscription(sub.id, 20), false);
+    assert.equal(repo.cancelTemporarySubscription(sub.id, 10), true);
+    assert.equal(repo.getSubscription(sub.id), null);
+  });
+});

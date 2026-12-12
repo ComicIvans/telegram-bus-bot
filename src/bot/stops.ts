@@ -10,6 +10,7 @@ import {
 import { localTime } from '../time.ts';
 import { parseStopId } from '../validation.ts';
 import type { StopRef } from '../transit/parser.ts';
+import { temporaryStartCallback } from './menu.ts';
 
 const MAX_SEARCH_RESULTS = 40;
 /** Hasta este número de resultados se muestran como botones. */
@@ -17,8 +18,11 @@ const MAX_SEARCH_BUTTONS = 10;
 
 export function stopKeyboard(stopId: string) {
   return Markup.inlineKeyboard([
-    Markup.button.callback('🔄 Actualizar', `stop:refresh:${stopId}`),
-    Markup.button.callback('🔔 Crear aviso', `sub:new:${stopId}`),
+    [
+      Markup.button.callback('🔄 Actualizar', `stop:refresh:${stopId}`),
+      Markup.button.callback('⏱️ Avisar ahora', temporaryStartCallback(stopId)),
+    ],
+    [Markup.button.callback('🔔 Crear aviso fijo', `sub:new:${stopId}`)],
   ]);
 }
 

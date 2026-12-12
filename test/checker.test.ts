@@ -8,7 +8,11 @@ import type { TransitClient } from '../src/transit/client.ts';
 import type { Arrival, StopPage } from '../src/transit/parser.ts';
 import type { Sender, SendResult } from '../src/notifications/sender.ts';
 import type { InlineKeyboardMarkup } from 'telegraf/types';
-import { MUTE_CALLBACK } from '../src/notifications/keyboard.ts';
+import {
+  CANCEL_TEMPORARY_CALLBACK,
+  MUTE_CALLBACK,
+} from '../src/notifications/keyboard.ts';
+import { temporaryWindow } from '../src/bot/temporary.ts';
 import type { WeekSchedule } from '../src/validation.ts';
 import { memoryRepo, silentLogger, TZ } from './helpers.ts';
 
@@ -390,5 +394,106 @@ describe('createNotificationChecker: varias suscripciones a la misma línea', ()
     assert.equal(t.sent.length, 1);
     await t.checker.run(new Date('2026-12-08T17:20:00+01:00'));
     assert.equal(t.sent.length, 2);
+  });
+});
+
+describe('avisos temporales', () => {
+  /** Aviso temporal creado a la hora de Madrid indicada del lunes. */
+  function temporary(
+    t: ReturnType<typeof setup>,
+    hhmm: string,
+    minutes: number,
+    line = '4',
+  ) {
+    const window = temporaryWindow(madrid(hhmm), minutes, TZ);
+    return t.repo.createTemporarySubscription({
+      userId: 10,
+      chatId: 10,
+      stopId: '1512',
+      line,
+      schedule: window.schedule,
+      expiresAt: window.expiresAt,
+    });
+  }
+
+  it('avisa de los autobuses que llegan dentro del rato y trae el botón de cancelar', async () => {
+    const t = setup();
+    const sub = temporary(t, '18:00', 30);
+    t.stop('1512', [bus('4', 14), bus('4', 40)]);
+    await t.run('18:00');
+    assert.equal(t.sent.length, 1);
+    assert.match(t.sent[0]?.text ?? '', /14 min/);
+    const button = t.sent[0]?.keyboard?.inline_keyboard[0]?.[0];
+    assert.ok(button && 'callback_data' in button);
+    assert.equal(
+      CANCEL_TEMPORARY_CALLBACK.exec(button.callback_data)?.[1],
+      String(sub.id),
+    );
+
+    // El que llega a las 18:40 queda fuera del rato (hasta las 18:30).
+    t.stop('1512', [bus('4', 10)]);
+    await t.run('18:30');
+    assert.equal(t.sent.length, 1);
+  });
+
+  it('caduca solo y no vuelve a avisar la semana siguiente', async () => {
+    const t = setup();
+    temporary(t, '18:00', 30);
+    t.stop('1512', [bus('4', 10)]);
+    await t.run('18:32');
+    assert.equal(t.repo.listUserSubscriptions(10, 0).length, 0);
+
+    t.requested.length = 0;
+    await t.checker.run(new Date('2026-12-14T18:05:00+01:00'));
+    assert.equal(t.sent.length, 0);
+    assert.deepEqual(t.requested, []);
+  });
+
+  it('no le afectan las pausas', async () => {
+    const t = setup();
+    t.repo.setPausedUntil(10, '2026-12-10');
+    temporary(t, '18:00', 30);
+    t.repo.setPausedUntil(10, '2026-12-10');
+    t.stop('1512', [bus('4', 10)]);
+    await t.run('18:00');
+    assert.equal(t.sent.length, 1);
+  });
+
+  it('no repite un autobús ya avisado por un aviso fijo de la misma línea', async () => {
+    const t = setup();
+    t.subscribe('1512', '4', 10, t.weekdays('17:00', '19:00'));
+    t.stop('1512', [bus('4', 9)]);
+    await t.run('18:00');
+    assert.equal(t.sent.length, 1);
+    temporary(t, '18:01', 30);
+    t.stop('1512', [bus('4', 8)]);
+    await t.run('18:01');
+    assert.equal(t.sent.length, 1);
+  });
+});
+
+describe('«No avisar más hoy» con un aviso temporal a la vez', () => {
+  it('silenciar el fijo y cancelar el temporal deja de avisar de esa línea', async () => {
+    const t = setup();
+    const fixed = t.subscribe('1512', '4', 10, t.weekdays('17:00', '19:00'));
+    const window = temporaryWindow(madrid('18:00'), 30, TZ);
+    t.repo.createTemporarySubscription({
+      userId: 10,
+      chatId: 10,
+      stopId: '1512',
+      line: '4',
+      schedule: window.schedule,
+      expiresAt: window.expiresAt,
+    });
+    t.stop('1512', [bus('4', 10)]);
+    await t.run('18:00');
+    assert.equal(t.sent.length, 1);
+
+    // Lo que hace el botón (muteSubscription).
+    assert.ok(t.repo.pauseSubscription(fixed.id, 10, '2026-12-07'));
+    assert.equal(t.repo.cancelTemporaryFor(fixed), 1);
+    t.stop('1512', [bus('4', 14)]);
+    await t.run('18:11');
+    assert.equal(t.sent.length, 1);
   });
 });

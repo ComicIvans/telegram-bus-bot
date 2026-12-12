@@ -11,8 +11,18 @@ import {
   PAUSE_CALLBACK,
   pauseKeyboard,
   savedKeyboard,
+  TEMPORARY_CREATE,
+  TEMPORARY_DURATIONS,
+  TEMPORARY_LINE,
+  TEMPORARY_START,
+  temporaryDurationKeyboard,
+  temporaryLineKeyboard,
+  temporaryStartCallback,
   toggleDay,
 } from '../src/bot/menu.ts';
+import { temporaryWindow } from '../src/bot/temporary.ts';
+import { inSchedule } from '../src/notifications/logic.ts';
+import { epochMinute } from '../src/time.ts';
 import type { InlineKeyboardButton } from 'telegraf/types';
 
 const texts = (rows: { text: string }[][]) =>
@@ -73,5 +83,39 @@ describe('otros teclados', () => {
     const rows = pauseKeyboard(true).inline_keyboard;
     assert.equal(rows.length, 2);
     for (const value of data(rows)) assert.match(value, PAUSE_CALLBACK);
+  });
+});
+
+describe('avisos temporales', () => {
+  it('los botones se reconocen y caben en 64 bytes', () => {
+    const lines = data(
+      temporaryLineKeyboard('123456', ['4', 'C30', 'SN5']).inline_keyboard,
+    );
+    for (const value of lines) assert.match(value, TEMPORARY_LINE);
+    const durations = data(
+      temporaryDurationKeyboard('123456', 'SN5').inline_keyboard,
+    );
+    assert.equal(durations.length, TEMPORARY_DURATIONS.length);
+    for (const value of durations) assert.match(value, TEMPORARY_CREATE);
+    assert.match(temporaryStartCallback('123456'), TEMPORARY_START);
+    for (const value of [...lines, ...durations]) {
+      assert.ok(Buffer.byteLength(value) <= 64, value);
+    }
+  });
+
+  it('la franja va desde ahora y cruza la medianoche en el día en que empieza', () => {
+    // Viernes 2026-12-11 a las 23:50 en Madrid.
+    const now = new Date('2026-12-11T23:50:20+01:00');
+    const window = temporaryWindow(now, 30, 'Europe/Madrid');
+    assert.deepEqual(window.schedule, { V: [{ from: '23:50', to: '00:20' }] });
+    assert.equal(window.until, '00:20');
+    assert.equal(window.expiresAt, epochMinute(now) + 31);
+    assert.ok(
+      inSchedule(
+        window.schedule,
+        new Date('2026-12-12T00:20:00+01:00'),
+        'Europe/Madrid',
+      ),
+    );
   });
 });

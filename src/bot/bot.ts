@@ -26,10 +26,22 @@ import {
   menuAction,
   PAUSE_CALLBACK,
   SUBSCRIPTION_DONE,
+  TEMPORARY_CREATE,
+  TEMPORARY_LINE,
+  TEMPORARY_START,
   WIZARD_CALLBACK_PREFIX,
   type MenuAction,
 } from './menu.ts';
-import { MUTE_CALLBACK } from '../notifications/keyboard.ts';
+import {
+  CANCEL_TEMPORARY_CALLBACK,
+  MUTE_CALLBACK,
+} from '../notifications/keyboard.ts';
+import {
+  cancelTemporary,
+  chooseTemporaryDuration,
+  createTemporary,
+  startTemporary,
+} from './temporary.ts';
 import { parseStopId } from '../validation.ts';
 
 const HELP_TEXT =
@@ -39,6 +51,8 @@ const HELP_TEXT =
   'autobuses.\n\n' +
   '<b>Comandos</b>\n' +
   COMMANDS.map((c) => `/${c.command} · ${c.description}`).join('\n') +
+  '\n\nEn una parada, ⏱️ <b>Avisar ahora</b> te avisa de una línea solo ' +
+  'durante un rato (por ejemplo, la próxima media hora) y luego se borra solo.' +
   '\n\nEn los resultados puedes tocar /1512 para ver esa parada, o /linea_4 ' +
   'para ver las paradas de una línea.\n\n' +
   'Lo más habitual también lo tienes en los botones de abajo.';
@@ -149,6 +163,24 @@ export function createBot(deps: BotDeps): Telegraf<BotContext> {
     const [, id, year, month, day] = ctx.match;
     return muteSubscription(ctx, deps, Number(id), `${year}-${month}-${day}`);
   });
+  stage.action(TEMPORARY_START, (ctx) =>
+    startTemporary(ctx, deps, ctx.match[1] ?? ''),
+  );
+  stage.action(TEMPORARY_LINE, (ctx) =>
+    chooseTemporaryDuration(ctx, deps, ctx.match[1] ?? '', ctx.match[2] ?? ''),
+  );
+  stage.action(TEMPORARY_CREATE, (ctx) =>
+    createTemporary(
+      ctx,
+      deps,
+      ctx.match[1] ?? '',
+      ctx.match[2] ?? '',
+      Number(ctx.match[3]),
+    ),
+  );
+  stage.action(CANCEL_TEMPORARY_CALLBACK, (ctx) =>
+    cancelTemporary(ctx, deps, Number(ctx.match[1])),
+  );
   bot.use(stage.middleware());
 
   // Botones de un asistente que ya ha terminado.

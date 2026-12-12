@@ -187,6 +187,12 @@ const MIGRATIONS: ReadonlyArray<(db: Database, notes: string[]) => void> = [
       );
     }
   },
+
+  // 4. Avisos temporales: una sola franja (la de los próximos minutos) que
+  //    caduca en el minuto absoluto `expires_at`. NULL = aviso de siempre.
+  (db) => {
+    db.exec('ALTER TABLE subscriptions ADD COLUMN expires_at INTEGER');
+  },
 ];
 
 const SLOT_TIME = /^\d{2}:\d{2}$/;

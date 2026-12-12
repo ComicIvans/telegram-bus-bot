@@ -144,3 +144,52 @@ export function pauseKeyboard(anyPaused: boolean): InlineKeyboardMarkup {
   }
   return { inline_keyboard: rows };
 }
+
+// --- Avisos temporales («⏱️ Avisar ahora» de una parada) --------------------
+
+/** tmp:pick:<parada> -> elegir la línea que vigilar. */
+export const TEMPORARY_START = /^tmp:pick:(\d{1,6})$/;
+/** tmp:line:<parada>:<línea> -> elegir durante cuánto tiempo. */
+export const TEMPORARY_LINE = /^tmp:line:(\d{1,6}):([A-Z0-9]{1,4})$/;
+/** tmp:new:<parada>:<línea>:<minutos> -> crear el aviso. */
+export const TEMPORARY_CREATE = /^tmp:new:(\d{1,6}):([A-Z0-9]{1,4}):(\d{1,3})$/;
+
+/** Duraciones que se ofrecen, en minutos. */
+export const TEMPORARY_DURATIONS = [15, 30, 60, 120] as const;
+
+export const temporaryStartCallback = (stopId: string) => `tmp:pick:${stopId}`;
+
+/** Líneas de la parada, de cuatro en cuatro. */
+export function temporaryLineKeyboard(
+  stopId: string,
+  lines: readonly string[],
+): InlineKeyboardMarkup {
+  const rows: { text: string; callback_data: string }[][] = [];
+  for (let i = 0; i < lines.length; i += 4) {
+    rows.push(
+      lines.slice(i, i + 4).map((line) => ({
+        text: line,
+        callback_data: `tmp:line:${stopId}:${line}`,
+      })),
+    );
+  }
+  return { inline_keyboard: rows };
+}
+
+function durationLabel(minutes: number): string {
+  return minutes % 60 === 0 ? `${minutes / 60} h` : `${minutes} min`;
+}
+
+export function temporaryDurationKeyboard(
+  stopId: string,
+  line: string,
+): InlineKeyboardMarkup {
+  return {
+    inline_keyboard: [
+      TEMPORARY_DURATIONS.map((minutes) => ({
+        text: durationLabel(minutes),
+        callback_data: `tmp:new:${stopId}:${line}:${minutes}`,
+      })),
+    ],
+  };
+}
